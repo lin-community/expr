@@ -1,0 +1,284 @@
+//! Stack bytecode instruction set and Flat-Arena AST -> bytecode compiler.
+
+/// Bytecode opcode executed by the bounded stack VM.
+enum BcOp {
+	PushNull
+	PushBool
+	PushInt
+	PushFloat
+	PushStr
+	LoadVar
+	LoadMember
+	LoadIndex
+	MakeArray
+	MakeObject
+	Neg
+	Not
+	Add
+	Sub
+	Mul
+	Div
+	Mod
+	Eq
+	Ne
+	Lt
+	Le
+	Gt
+	Ge
+	In
+	CheckBool
+	Jump
+	JumpIfFalse
+	JumpIfFalseKeep
+	JumpIfTrueKeep
+	CallBuiltin
+	CallHost
+}
+
+/// Built-in pure functions recognized by the compiler.
+enum Builtin {
+	Len
+	Lower
+	Upper
+	Trim
+	StartsWith
+	EndsWith
+	Contains
+	Abs
+	Min
+	Max
+	Int
+	Float
+	Str
+}
+
+def Builtin: ToString {
+	/// Returns the canonical built-in function name.
+	fun ToString(self) -> String {
+		match self {
+			.Len => "len"
+			.Lower => "lower"
+			.Upper => "upper"
+			.Trim => "trim"
+			.StartsWith => "startsWith"
+			.EndsWith => "endsWith"
+			.Contains => "contains"
+			.Abs => "abs"
+			.Min => "min"
+			.Max => "max"
+			.Int => "int"
+			.Float => "float"
+			.Str => "str"
+		}
+	}
+}
+
+/// One stack-machine instruction with compact operands.
+struct Instr {
+	pub op: BcOp
+	pub a: I64 = 0
+	pub f: F64 = 0.0
+	pub s: String = ""
+	pub builtin: Builtin = .Len
+}
+
+/// Compiled, immutable, shareable expression program.
+pub struct Program {
+	code: List[Instr]
+	limits: ExprLimits
+}
+
+def Program {
+	/// Returns the number of emitted bytecode instructions.
+	fun InstructionCount(self) -> I64 {
+		self.code.Len()
+	}
+}
+
+/// Resolves a built-in function name, returning `.None` when `name` is host-defined.
+fun BuiltinByName(name: String) -> ?Builtin {
+	if name == "len" { return .Some(.Len) }
+	if name == "lower" { return .Some(.Lower) }
+	if name == "upper" { return .Some(.Upper) }
+	if name == "trim" { return .Some(.Trim) }
+	if name == "startsWith" { return .Some(.StartsWith) }
+	if name == "endsWith" { return .Some(.EndsWith) }
+	if name == "contains" { return .Some(.Contains) }
+	if name == "abs" { return .Some(.Abs) }
+	if name == "min" { return .Some(.Min) }
+	if name == "max" { return .Some(.Max) }
+	if name == "int" { return .Some(.Int) }
+	if name == "float" { return .Some(.Float) }
+	if name == "str" { return .Some(.Str) }
+	.None
+}
+
+/// Returns the fixed argument arity of a built-in function.
+fun BuiltinArity(b: Builtin) -> I64 {
+	match b {
+		.Len => 1
+		.Lower => 1
+		.Upper => 1
+		.Trim => 1
+		.StartsWith => 2
+		.EndsWith => 2
+		.Contains => 2
+		.Abs => 1
+		.Min => 2
+		.Max => 2
+		.Int => 1
+		.Float => 1
+		.Str => 1
+	}
+}
+
+struct Compiler {
+	ast: Ast
+	code: List[Instr]
+	limits: ExprLimits
+}
+
+def Compiler {
+	fun Emit(var self, instr: Instr, pos: I64) -> Unit ! ExprError {
+		if self.code.Len() >= self.limits.maxInstructions {
+			return .Err(ExprError.At(.LimitExceeded, "instruction budget exceeded", pos))
+		}
+		self.code.Push(instr)
+		.Ok(.())
+	}
+
+	fun EmitJump(var self, op: BcOp, pos: I64) -> I64 ! ExprError {
+		try self.Emit(Instr{ op: op }, pos)
+		.Ok(self.code.Len() - 1)
+	}
+
+	fun PatchJump(var self, idx: I64, target: I64) {
+		var instr = self.code[idx]
+		instr.a = target
+		self.code.Set(idx, instr)
+	}
+
+	fun CompileNode(var self, id: NodeId) -> Unit ! ExprError {
+		let node = self.ast.Node(id)
+		match node.kind {
+			.NullLit => try self.Emit(Instr{ op: .PushNull }, 0)
+			.BoolLit => try self.Emit(Instr{ op: .PushBool; a: if node.boolVal { 1 } else { 0 } }, 0)
+			.IntLit => try self.Emit(Instr{ op: .PushInt; a: node.intVal }, 0)
+			.FloatLit => try self.Emit(Instr{ op: .PushFloat; f: node.floatVal }, 0)
+			.StrLit => {
+				if node.strVal.Len() > self.limits.maxStringBytes {
+					return .Err(ExprError.New(.LimitExceeded, "string literal exceeds maxStringBytes"))
+				}
+				try self.Emit(Instr{ op: .PushStr; s: node.strVal }, 0)
+			}
+			.Var => try self.Emit(Instr{ op: .LoadVar; s: node.strVal }, 0)
+			.Member => {
+				try self.CompileNode(node.a)
+				try self.Emit(Instr{ op: .LoadMember; s: node.strVal }, 0)
+			}
+			.Index => {
+				try self.CompileNode(node.a)
+				try self.CompileNode(node.b)
+				try self.Emit(Instr{ op: .LoadIndex }, 0)
+			}
+			.ArrayLit => {
+				var i = 0
+				for i < node.children.Len() {
+					try self.CompileNode(node.children[i])
+					i += 1
+				}
+				try self.Emit(Instr{ op: .MakeArray; a: node.children.Len() }, 0)
+			}
+			.ObjectLit => {
+				var i = 0
+				for i < node.children.Len() {
+					try self.CompileNode(node.children[i])
+					i += 1
+				}
+				try self.Emit(Instr{ op: .MakeObject; a: node.children.Len() / 2 }, 0)
+			}
+			.Unary => {
+				try self.CompileNode(node.a)
+				if node.op == .Neg {
+					try self.Emit(Instr{ op: .Neg }, 0)
+				} else {
+					try self.Emit(Instr{ op: .Not }, 0)
+				}
+			}
+			.Binary => {
+				if node.op == .And {
+					try self.CompileNode(node.a)
+					let jump = try self.EmitJump(.JumpIfFalseKeep, 0)
+					try self.CompileNode(node.b)
+					try self.Emit(Instr{ op: .CheckBool }, 0)
+					self.PatchJump(jump, self.code.Len())
+				} else if node.op == .Or {
+					try self.CompileNode(node.a)
+					let jump = try self.EmitJump(.JumpIfTrueKeep, 0)
+					try self.CompileNode(node.b)
+					try self.Emit(Instr{ op: .CheckBool }, 0)
+					self.PatchJump(jump, self.code.Len())
+				} else {
+					try self.CompileNode(node.a)
+					try self.CompileNode(node.b)
+					let op = match node.op {
+						.Eq => BcOp.Eq
+						.Ne => BcOp.Ne
+						.Lt => BcOp.Lt
+						.Le => BcOp.Le
+						.Gt => BcOp.Gt
+						.Ge => BcOp.Ge
+						.In => BcOp.In
+						.Add => BcOp.Add
+						.Sub => BcOp.Sub
+						.Mul => BcOp.Mul
+						.Div => BcOp.Div
+						.Mod => BcOp.Mod
+						_ => BcOp.Add
+					}
+					try self.Emit(Instr{ op: op }, 0)
+				}
+			}
+			.Ternary => {
+				try self.CompileNode(node.a)
+				let jFalse = try self.EmitJump(.JumpIfFalse, 0)
+				try self.CompileNode(node.b)
+				let jEnd = try self.EmitJump(.Jump, 0)
+				let elseStart = self.code.Len()
+				self.PatchJump(jFalse, elseStart)
+				try self.CompileNode(node.c)
+				self.PatchJump(jEnd, self.code.Len())
+			}
+			.Call => {
+				let argc = node.children.Len()
+				var bi: ?Builtin = BuiltinByName(node.strVal)
+				match bi {
+					.Some(b) => {
+						if BuiltinArity(b) != argc {
+							return .Err(ExprError.New(.Syntax, "function '" + node.strVal + "' expects " + BuiltinArity(b).ToString() + " argument(s)"))
+						}
+					}
+					.None => {}
+				}
+				var i = 0
+				for i < argc {
+					try self.CompileNode(node.children[i])
+					i += 1
+				}
+				match bi {
+					.Some(b) => try self.Emit(Instr{ op: .CallBuiltin; a: argc; builtin: b }, 0)
+					.None => try self.Emit(Instr{ op: .CallHost; a: argc; s: node.strVal }, 0)
+				}
+			}
+		}
+		.Ok(.())
+	}
+}
+
+/// Compiles a parsed Flat-Arena AST into a `Program` under `limits`.
+fun CompileAst(ast: Ast, limits: ExprLimits) -> Program ! ExprError {
+	if ast.root < 0 { return .Err(ExprError.New(.Syntax, "empty AST")) }
+	var c = Compiler{ ast: ast; code: List[Instr].WithCapacity(16); limits: limits }
+	try c.CompileNode(ast.root)
+	.Ok(Program{ code: c.code; limits: limits })
+}

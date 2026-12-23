@@ -1,0 +1,328 @@
+@file:When(BuildTarget.IS_TEST)
+
+import std.strings
+import std.testing
+
+fun AdvEnv() -> Env {
+	[:]
+}
+
+fun AdvCompileKind(t: ^testing.Test, src: String, limits: ExprLimits, kind: ExprErrorKind, label: String) {
+	match CompileWithLimits(src, limits) {
+		.Ok(_) => t.Fail(label + ": expected compile " + kind.ToString())
+		.Err(e) => t.Assert(e.kind == kind, label + ": expected " + kind.ToString() + " got " + e.ToString())
+	}
+}
+
+fun AdvEvalKind(t: ^testing.Test, src: String, env: Env, limits: ExprLimits, kind: ExprErrorKind, label: String) {
+	match CompileWithLimits(src, limits) {
+		.Ok(p) => match p.Eval(env) {
+			.Ok(v) => t.Fail(label + ": expected " + kind.ToString() + " got Ok(" + v.ToString() + ")")
+			.Err(e) => t.Assert(e.kind == kind, label + ": expected " + kind.ToString() + " got " + e.ToString())
+		}
+		.Err(e) => t.Assert(e.kind == kind, label + ": expected compile " + kind.ToString() + " got " + e.ToString())
+	}
+}
+
+fun AdvEvalDefaultKind(t: ^testing.Test, src: String, kind: ExprErrorKind, label: String) {
+	match Eval(src, AdvEnv()) {
+		.Ok(v) => t.Fail(label + ": expected " + kind.ToString() + " got Ok(" + v.ToString() + ")")
+		.Err(e) => t.Assert(e.kind == kind, label + ": expected " + kind.ToString() + " got " + e.ToString())
+	}
+}
+
+@Test
+fun TestAdvDepthParensAndNesting(t: ^testing.Test) {
+	let deep = "(".Repeat(200) + "1" + ")".Repeat(200)
+	AdvCompileKind(t, deep, ExprLimits.Default(), .LimitExceeded, "200 nested parens")
+	let deep65 = "(".Repeat(65) + "1" + ")".Repeat(65)
+	AdvCompileKind(t, deep65, ExprLimits.Default(), .LimitExceeded, "65 nested parens")
+	let deep64 = "(".Repeat(64) + "1" + ")".Repeat(64)
+	match CompileWithLimits(deep64, ExprLimits.Default()) {
+		.Ok(_) => {}
+		.Err(e) => t.Fail("64 nested parens at exact limit must pass: " + e.ToString())
+	}
+	let nestedUnary = "!".Repeat(65) + "true"
+	AdvCompileKind(t, nestedUnary, ExprLimits.Default(), .LimitExceeded, "65 nested unary")
+	let chain = "1" + " + 1".Repeat(70)
+	AdvCompileKind(t, chain, ExprLimits.Default(), .LimitExceeded, "AST chain depth")
+	// Exact AST depth boundary: `1 + 1 + 1` has depth 3.
+	let d3 = "1 + 1 + 1"
+	match CompileWithLimits(d3, ExprLimits{ maxAstDepth: 3 }) {
+		.Ok(_) => {}
+		.Err(e) => t.Fail("AST depth 3 exact limit must pass: " + e.ToString())
+	}
+	AdvCompileKind(t, d3, ExprLimits{ maxAstDepth: 2 }, .LimitExceeded, "AST depth 3 with limit 2")
+}
+
+@Test
+fun TestAdvSourceAndTokenBudgets(t: ^testing.Test) {
+	let tiny = "1 + 2 * 3"
+	let len = tiny.Len()
+	match CompileWithLimits(tiny, ExprLimits{ maxExprBytes: len }) {
+		.Ok(_) => {}
+		.Err(e) => t.Fail("exact maxExprBytes must pass: " + e.ToString())
+	}
+	AdvCompileKind(t, tiny, ExprLimits{ maxExprBytes: len - 1 }, .LimitExceeded, "maxExprBytes-1")
+	let huge = "1".Repeat(16385)
+	AdvCompileKind(t, huge, ExprLimits.Default(), .LimitExceeded, "overlong expression")
+
+	// `1 + 2` is exactly 3 tokens excluding EOF.
+	match CompileWithLimits("1 + 2", ExprLimits{ maxTokens: 3 }) {
+		.Ok(_) => {}
+		.Err(e) => t.Fail("exact maxTokens must pass: " + e.ToString())
+	}
+	AdvCompileKind(t, "1 + 2", ExprLimits{ maxTokens: 2 }, .LimitExceeded, "maxTokens-1")
+	let longTokens = "1" + " + 1".Repeat(1100)
+	AdvCompileKind(t, longTokens, ExprLimits.Default(), .LimitExceeded, "over token budget")
+}
+
+@Test
+fun TestAdvInstructionAndStepBudgets(t: ^testing.Test) {
+	// `1 + 2` compiles to 3 instructions and executes in 3 steps.
+	let progOk = match CompileWithLimits("1 + 2", ExprLimits{ maxInstructions: 3; maxSteps: 3 }) {
+		.Ok(p) => p
+		.Err(e) => {
+			t.Fail("exact maxInstructions must pass: " + e.ToString())
+			panic "unreachable"
+		}
+	}
+	t.Equal(progOk.InstructionCount(), 3)
+	match progOk.Eval(AdvEnv()) {
+		.Ok(v) => t.Equal(v, ExprValue.Int(3))
+		.Err(e) => t.Fail("exact maxSteps must pass: " + e.ToString())
+	}
+	let progTightStep = match CompileWithLimits("1 + 2", ExprLimits{ maxSteps: 2 }) {
+		.Ok(p) => p
+		.Err(e) => {
+			t.Fail("compile with maxSteps 2 failed: " + e.ToString())
+			panic "unreachable"
+		}
+	}
+	match progTightStep.Eval(AdvEnv()) {
+		.Ok(_) => t.Fail("maxSteps-1 must fail")
+		.Err(e) => t.Assert(e.kind == .LimitExceeded)
+	}
+	AdvCompileKind(t, "1 + 2", ExprLimits{ maxInstructions: 2 }, .LimitExceeded, "maxInstructions-1")
+
+	// Long flat addition whose bytecode exceeds maxInstructions while tokens/AST are raised.
+	let big = ExprLimits{ maxTokens: 10000; maxAstDepth: 5000 }
+	let longAdd = "1" + " + 1".Repeat(2100)
+	AdvCompileKind(t, longAdd, big, .LimitExceeded, "over instruction budget")
+
+	AdvEvalKind(t, "1 + 2 + 3 + 4 + 5", AdvEnv(), ExprLimits{ maxSteps: 4 }, .LimitExceeded, "low step budget")
+}
+
+@Test
+fun TestAdvStackAndStringBudgets(t: ^testing.Test) {
+	// Right-nested adds push 4 operands before the first add: max stack usage is 4.
+	let nested = "1 + (2 + (3 + 4))"
+	let p4 = match CompileWithLimits(nested, ExprLimits{ maxStack: 4 }) {
+		.Ok(x) => x
+		.Err(e) => {
+			t.Fail("compile nested failed: " + e.ToString())
+			panic "unreachable"
+		}
+	}
+	match p4.Eval(AdvEnv()) {
+		.Ok(v) => t.Equal(v, ExprValue.Int(10))
+		.Err(e) => t.Fail("exact maxStack must pass: " + e.ToString())
+	}
+	let p3 = match CompileWithLimits(nested, ExprLimits{ maxStack: 3 }) {
+		.Ok(x) => x
+		.Err(e) => {
+			t.Fail("compile nested low stack failed: " + e.ToString())
+			panic "unreachable"
+		}
+	}
+	match p3.Eval(AdvEnv()) {
+		.Ok(_) => t.Fail("maxStack-1 must fail")
+		.Err(e) => t.Assert(e.kind == .LimitExceeded)
+	}
+
+	let p5 = match CompileWithLimits("\"ab\" + \"cde\"", ExprLimits{ maxStringBytes: 5 }) {
+		.Ok(x) => x
+		.Err(e) => {
+			t.Fail("compile exact maxStringBytes failed: " + e.ToString())
+			panic "unreachable"
+		}
+	}
+	match p5.Eval(AdvEnv()) {
+		.Ok(v) => t.Equal(v, ExprValue.Str("abcde"))
+		.Err(e) => t.Fail("exact maxStringBytes must pass: " + e.ToString())
+	}
+	AdvEvalKind(t, "\"ab\" + \"cdef\"", AdvEnv(), ExprLimits{ maxStringBytes: 5 }, .LimitExceeded, "maxStringBytes+1")
+	let longEnv: Env = ["x": ExprValue.Str("a".Repeat(30))]
+	let lowStr = match CompileWithLimits("lower(x)", ExprLimits{ maxStringBytes: 20 }) {
+		.Ok(x) => x
+		.Err(e) => {
+			t.Fail("compile lower failed: " + e.ToString())
+			panic "unreachable"
+		}
+	}
+	match lowStr.Eval(longEnv) {
+		.Ok(_) => t.Fail("builtin lower runtime limit must fail")
+		.Err(e) => t.Assert(e.kind == .LimitExceeded)
+	}
+}
+
+@Test
+fun TestAdvRuntimeDivZeroAndOverflow(t: ^testing.Test) {
+	AdvEvalDefaultKind(t, "1 / 0", .DivByZero, "int div0")
+	AdvEvalDefaultKind(t, "1 % 0", .DivByZero, "int mod0")
+	AdvEvalDefaultKind(t, "0 / 0", .DivByZero, "zero div zero")
+	AdvEvalDefaultKind(t, "(-9223372036854775807 - 1) / -1", .Runtime, "i64Min / -1")
+	AdvEvalDefaultKind(t, "(-9223372036854775807 - 1) * -1", .Runtime, "i64Min * -1")
+	AdvEvalDefaultKind(t, "(-9223372036854775807 - 1) - 1", .Runtime, "i64Min - 1")
+	AdvEvalDefaultKind(t, "9223372036854775807 + 1", .Runtime, "i64Max + 1")
+	AdvEvalDefaultKind(t, "-(-9223372036854775807 - 1)", .Runtime, "neg i64Min")
+	AdvEvalDefaultKind(t, "abs(-9223372036854775807 - 1)", .Runtime, "abs i64Min")
+	AdvEvalDefaultKind(t, "1.0 / 0.0", .DivByZero, "float div0")
+	AdvEvalDefaultKind(t, "1.0 % 0.0", .DivByZero, "float mod0")
+	AdvEvalDefaultKind(t, "1e308 * 10.0", .Runtime, "float overflow")
+	AdvEvalDefaultKind(t, "int(1e300)", .Runtime, "int range")
+	match Eval("(-9223372036854775807 - 1) % -1", AdvEnv()) {
+		.Ok(v) => t.Equal(v, ExprValue.Int(0))
+		.Err(e) => t.Fail("i64Min % -1 must be 0: " + e.ToString())
+	}
+}
+
+@Test
+fun TestAdvIllegalInputAndTypeMismatch(t: ^testing.Test) {
+	let defaults = ExprLimits.Default()
+	AdvCompileKind(t, "1 $ 2", defaults, .Syntax, "dollar char")
+	AdvCompileKind(t, "1 @ 2", defaults, .Syntax, "at char")
+	AdvCompileKind(t, "1 # 2", defaults, .Syntax, "hash char")
+	AdvCompileKind(t, "1 ; 2", defaults, .Syntax, "semicolon")
+	AdvCompileKind(t, "1 & 2", defaults, .Syntax, "single ampersand")
+	AdvCompileKind(t, "1 | 2", defaults, .Syntax, "single pipe")
+	AdvCompileKind(t, "a = 1", defaults, .Syntax, "assignment")
+	AdvCompileKind(t, "a += 1", defaults, .Syntax, "compound assignment")
+	AdvCompileKind(t, "1 + \0", defaults, .Syntax, "raw NUL")
+	AdvCompileKind(t, "变量 + 1", defaults, .Syntax, "non-ascii ident")
+	AdvCompileKind(t, "\"a" + "\n" + "b\"", defaults, .Syntax, "raw newline in string")
+	AdvCompileKind(t, "9223372036854775808", defaults, .Syntax, "int literal overflow")
+	AdvCompileKind(t, "1e400", defaults, .Syntax, "float literal overflow")
+	AdvCompileKind(t, "while (true) {}", defaults, .Syntax, "while loop rejected")
+	AdvCompileKind(t, "for x in [1] {}", defaults, .Syntax, "for loop rejected")
+	AdvEvalDefaultKind(t, "eval(\"1\")", .UnknownFunc, "dynamic eval unknown host")
+
+	let env = AdvEnv()
+	AdvEvalDefaultKind(t, "\"a\" + 1", .TypeMismatch, "str + int")
+	AdvEvalDefaultKind(t, "1 + null", .TypeMismatch, "int + null")
+	AdvEvalDefaultKind(t, "1 - \"a\"", .TypeMismatch, "int - str")
+	AdvEvalDefaultKind(t, "\"a\" * 2", .TypeMismatch, "str * int")
+	AdvEvalDefaultKind(t, "\"a\" / 2", .TypeMismatch, "str / int")
+	AdvEvalDefaultKind(t, "[1] + [2]", .TypeMismatch, "arr + arr")
+	AdvEvalDefaultKind(t, "true + false", .TypeMismatch, "bool + bool")
+	AdvEvalDefaultKind(t, "\"a\" < 1", .TypeMismatch, "str < int")
+	AdvEvalDefaultKind(t, "1 in 2", .TypeMismatch, "in int")
+	AdvEvalDefaultKind(t, "1 in \"abc\"", .TypeMismatch, "int in str")
+	AdvEvalDefaultKind(t, "1 in {a: 1}", .TypeMismatch, "int in obj")
+	AdvEvalDefaultKind(t, "[1][\"x\"]", .TypeMismatch, "arr index str")
+	AdvEvalDefaultKind(t, "{a: 1}[0]", .TypeMismatch, "obj index int")
+	AdvEvalDefaultKind(t, "\"abc\"[true]", .TypeMismatch, "str index bool")
+	AdvEvalDefaultKind(t, "[1, 2].x", .TypeMismatch, "member on arr")
+	AdvEvalDefaultKind(t, "1 ? 2 : 3", .TypeMismatch, "non-bool cond")
+	AdvEvalDefaultKind(t, "false ? 1 : 1 ? 2 : 3", .TypeMismatch, "non-bool nested cond")
+	AdvEvalDefaultKind(t, "!\"x\"", .TypeMismatch, "not non-bool")
+	AdvEvalDefaultKind(t, "true && 1", .TypeMismatch, "and rhs non-bool")
+	AdvEvalDefaultKind(t, "1 && true", .TypeMismatch, "and lhs non-bool")
+	AdvEvalDefaultKind(t, "false || 1", .TypeMismatch, "or rhs non-bool")
+	AdvEvalDefaultKind(t, "len(1)", .TypeMismatch, "len wrong type")
+	AdvEvalDefaultKind(t, "min(\"a\", \"b\")", .TypeMismatch, "min str")
+	AdvEvalDefaultKind(t, "score(1)", .UnknownFunc, "unknown function")
+	AdvEvalDefaultKind(t, "missing", .UnknownIdent, "undefined var")
+	match Eval("u.x", ["u": ExprValue.Int(1)]) {
+		.Ok(_) => t.Fail("member on int must fail")
+		.Err(e) => t.Assert(e.kind == .TypeMismatch)
+	}
+	// Short-circuit still never evaluates the dangerous branch.
+	match Eval("false && (1 / 0 == 0)", env) {
+		.Ok(v) => t.Equal(v, ExprValue.Bool(false))
+		.Err(e) => t.Fail("short-circuit must skip div0: " + e.ToString())
+	}
+	match Eval("true ? 1 : 1 / 0", env) {
+		.Ok(v) => t.Equal(v, ExprValue.Int(1))
+		.Err(e) => t.Fail("ternary must skip untaken branch: " + e.ToString())
+	}
+}
+
+@Test
+fun TestAdvHostWhitelistAndLimitsValidation(t: ^testing.Test) {
+	let identity: HostFn = (args: List[ExprValue]) => {
+		if args.Len() != 1 { return .Err(ExprError.New(.Runtime, "identity arity")) }
+		.Ok(args[0])
+	}
+	let boom: HostFn = (args: List[ExprValue]) => {
+		_ = args
+		.Err(ExprError.New(.TypeMismatch, "host rejected input"))
+	}
+	let funcs: Map[String, HostFn] = ["identity": identity, "boom": boom]
+	let progIdentity = match Compile("identity(41) + 1") {
+		.Ok(p) => p
+		.Err(e) => {
+			t.Fail("compile identity failed: " + e.ToString())
+			panic "unreachable"
+		}
+	}
+	match progIdentity.EvalWithFuncs(AdvEnv(), funcs) {
+		.Ok(v) => t.Equal(v, ExprValue.Int(42))
+		.Err(e) => t.Fail("host identity failed: " + e.ToString())
+	}
+	let progBoom = match Compile("boom(1)") {
+		.Ok(p) => p
+		.Err(e) => {
+			t.Fail("compile boom failed: " + e.ToString())
+			panic "unreachable"
+		}
+	}
+	match progBoom.EvalWithFuncs(AdvEnv(), funcs) {
+		.Ok(_) => t.Fail("host error must propagate")
+		.Err(e) => t.Assert(e.kind == .TypeMismatch)
+	}
+	match progIdentity.EvalWithFuncs(AdvEnv(), [:]) {
+		.Ok(_) => t.Fail("empty whitelist must fail host call")
+		.Err(e) => t.Assert(e.kind == .UnknownFunc)
+	}
+	var bad = ExprLimits.Default()
+	bad.maxExprBytes = 0
+	match bad.Validate() {
+		.Ok(_) => t.Fail("maxExprBytes=0 must fail")
+		.Err(e) => t.Assert(e.kind == .LimitExceeded)
+	}
+	bad = ExprLimits.Default()
+	bad.maxTokens = -1
+	match bad.Validate() {
+		.Ok(_) => t.Fail("maxTokens=-1 must fail")
+		.Err(e) => t.Assert(e.kind == .LimitExceeded)
+	}
+	bad = ExprLimits.Default()
+	bad.maxAstDepth = 0
+	match bad.Validate() {
+		.Ok(_) => t.Fail("maxAstDepth=0 must fail")
+		.Err(e) => t.Assert(e.kind == .LimitExceeded)
+	}
+	bad = ExprLimits.Default()
+	bad.maxInstructions = 0
+	match bad.Validate() {
+		.Ok(_) => t.Fail("maxInstructions=0 must fail")
+		.Err(e) => t.Assert(e.kind == .LimitExceeded)
+	}
+	bad = ExprLimits.Default()
+	bad.maxStack = 0
+	match bad.Validate() {
+		.Ok(_) => t.Fail("maxStack=0 must fail")
+		.Err(e) => t.Assert(e.kind == .LimitExceeded)
+	}
+	bad = ExprLimits.Default()
+	bad.maxStringBytes = 0
+	match bad.Validate() {
+		.Ok(_) => t.Fail("maxStringBytes=0 must fail")
+		.Err(e) => t.Assert(e.kind == .LimitExceeded)
+	}
+	match CompileWithLimits("1", bad) {
+		.Ok(_) => t.Fail("compile with invalid limits must fail")
+		.Err(e) => t.Assert(e.kind == .LimitExceeded)
+	}
+}

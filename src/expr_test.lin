@@ -1,0 +1,335 @@
+@file:When(BuildTarget.IS_TEST)
+
+import std.strings
+import std.testing
+
+fun EmptyEnv() -> Env {
+	[:]
+}
+
+fun EvalOk(t: ^testing.Test, src: String, env: Env, label: String) -> ExprValue {
+	match Eval(src, env) {
+		.Ok(v) => v
+		.Err(e) => {
+			t.Fail(label + ": unexpected error for '" + src + "': " + e.ToString())
+			ExprValue.Null
+		}
+	}
+}
+
+fun ExpectInt(t: ^testing.Test, src: String, want: I64) {
+	let env = EmptyEnv()
+	match Eval(src, env) {
+		.Ok(v) => match v {
+			.Int(n) => t.Equal(n, want, src)
+			_ => t.Fail(src + ": expected Int(" + want.ToString() + ") got " + v.ToString())
+		}
+		.Err(e) => t.Fail(src + ": unexpected error " + e.ToString())
+	}
+}
+
+fun ExpectBool(t: ^testing.Test, src: String, want: Bool) {
+	let env = EmptyEnv()
+	match Eval(src, env) {
+		.Ok(v) => match v {
+			.Bool(b) => t.Equal(b, want, src)
+			_ => t.Fail(src + ": expected Bool got " + v.ToString())
+		}
+		.Err(e) => t.Fail(src + ": unexpected error " + e.ToString())
+	}
+}
+
+fun ExpectStr(t: ^testing.Test, src: String, want: String) {
+	let env = EmptyEnv()
+	match Eval(src, env) {
+		.Ok(v) => match v {
+			.Str(s) => t.Equal(s, want, src)
+			_ => t.Fail(src + ": expected Str(" + want + ") got " + v.ToString())
+		}
+		.Err(e) => t.Fail(src + ": unexpected error " + e.ToString())
+	}
+}
+
+fun ExpectFloat(t: ^testing.Test, src: String, want: F64) {
+	let env = EmptyEnv()
+	match Eval(src, env) {
+		.Ok(v) => match v {
+			.Float(f) => t.Equal(f, want, src)
+			_ => t.Fail(src + ": expected Float got " + v.ToString())
+		}
+		.Err(e) => t.Fail(src + ": unexpected error " + e.ToString())
+	}
+}
+
+fun ExpectEvalKind(t: ^testing.Test, src: String, env: Env, kind: ExprErrorKind, label: String) {
+	match Eval(src, env) {
+		.Ok(v) => t.Fail(label + ": expected " + kind.ToString() + " but got Ok(" + v.ToString() + ")")
+		.Err(e) => t.Assert(e.kind == kind, label + ": expected " + kind.ToString() + " got " + e.ToString())
+	}
+}
+
+fun ExpectCompileKind(t: ^testing.Test, src: String, kind: ExprErrorKind, label: String) {
+	match Compile(src) {
+		.Ok(_) => t.Fail(label + ": expected compile " + kind.ToString())
+		.Err(e) => t.Assert(e.kind == kind, label + ": expected " + kind.ToString() + " got " + e.ToString())
+	}
+}
+
+@Test
+fun TestLiteralsPrecedenceArithmetic(t: ^testing.Test) {
+	ExpectInt(t, "1 + 2 * 3", 7)
+	ExpectInt(t, "(1 + 2) * 3", 9)
+	ExpectInt(t, "-5 + 10", 5)
+	ExpectInt(t, "--5", 5)
+	ExpectInt(t, "10 - 3 - 2", 5)
+	ExpectInt(t, "20 / 5 / 2", 2)
+	ExpectInt(t, "10 % 4", 2)
+	ExpectInt(t, "2 * 3 + 4 * 5", 26)
+	ExpectInt(t, "-2 * -3", 6)
+	ExpectFloat(t, "1 + 2.5", 3.5)
+	ExpectFloat(t, "7.0 / 2", 3.5)
+	ExpectFloat(t, "5.5 % 2", 1.5)
+	ExpectBool(t, "null == null", true)
+	ExpectBool(t, "true != false", true)
+	ExpectBool(t, "1.5 > 1", true)
+	ExpectStr(t, "\"a\" + \"b\" + \"c\"", "abc")
+	ExpectStr(t, "'single'", "single")
+	ExpectStr(t, "\"line\\n\\t\\\"\\\\\"", "line\n\t\"\\")
+	ExpectStr(t, "\"\\u4f60\\u597d\"", "你好")
+	ExpectInt(t, "len(\"\\uD83D\\uDE00\")", 4)
+}
+
+@Test
+fun TestShortCircuitAndTernary(t: ^testing.Test) {
+	ExpectBool(t, "false && (1 / 0 == 0)", false)
+	ExpectBool(t, "true || (1 / 0 == 0)", true)
+	ExpectBool(t, "false && missingVar == 1", false)
+	ExpectBool(t, "true || missingVar == 1", true)
+	ExpectBool(t, "1 + 2 < 4 && 3 == 3 || false", true)
+	ExpectBool(t, "!(1 == 2)", true)
+	ExpectBool(t, "!false", true)
+	ExpectInt(t, "true ? 1 : 2", 1)
+	ExpectInt(t, "false ? 1 : 2", 2)
+	ExpectInt(t, "false ? 1 : true ? 2 : 3", 2)
+	ExpectStr(t, "1 + 2 > 2 ? \"yes\" : \"no\"", "yes")
+	ExpectInt(t, "true ? 1 : 1 / 0", 1)
+	ExpectInt(t, "false ? 1 / 0 : 42", 42)
+}
+
+@Test
+fun TestMemberIndexAndContainers(t: ^testing.Test) {
+	let roleArr: List[ExprValue] = [ExprValue.Str("admin"), ExprValue.Str("ops")]
+	let profile: Map[String, ExprValue] = ["city": ExprValue.Str("LinCity")]
+	let user: Map[String, ExprValue] = ["name": ExprValue.Str("Alice"), "age": ExprValue.Int(30), "roles": ExprValue.Arr(roleArr), "profile": ExprValue.Obj(profile), "active": ExprValue.Bool(true)]
+	let env: Env = ["user": ExprValue.Obj(user)]
+	let v1 = EvalOk(t, "user.name", env, "member")
+	t.Equal(v1, ExprValue.Str("Alice"))
+	let v2 = EvalOk(t, "user.roles[1]", env, "index arr")
+	t.Equal(v2, ExprValue.Str("ops"))
+	let v3 = EvalOk(t, "user[\"age\"]", env, "index obj")
+	t.Equal(v3, ExprValue.Int(30))
+	let v4 = EvalOk(t, "user.profile.city", env, "nested member")
+	t.Equal(v4, ExprValue.Str("LinCity"))
+	ExpectInt(t, "[1, 2, 3][1]", 2)
+	ExpectBool(t, "{a: 1, \"b\": {c: [true, null]}}.b.c[0]", true)
+	ExpectBool(t, "{a: 1}.a == 1", true)
+	ExpectStr(t, "\"héllo\"[1]", "é")
+	ExpectStr(t, "\"你好\"[1]", "好")
+}
+
+@Test
+fun TestInEqualityAndBuiltins(t: ^testing.Test) {
+	ExpectBool(t, "2 in [1, 2, 3]", true)
+	ExpectBool(t, "4 in [1, 2, 3]", false)
+	ExpectBool(t, "\"a\" in {a: 1}", true)
+	ExpectBool(t, "\"x\" in {a: 1}", false)
+	ExpectBool(t, "\"ell\" in \"hello\"", true)
+	ExpectBool(t, "[1, 2] == [1, 2]", true)
+	ExpectBool(t, "{a: 1} == {a: 1}", true)
+	ExpectBool(t, "[1] != [1.0]", true)
+	ExpectBool(t, "{a: 1} != {a: 2}", true)
+	ExpectInt(t, "len(\"abc\")", 3)
+	ExpectInt(t, "len([1, 2, 3, 4])", 4)
+	ExpectInt(t, "len({a: 1, b: 2})", 2)
+	ExpectStr(t, "lower(\"AbC\")", "abc")
+	ExpectStr(t, "upper(\"AbC\")", "ABC")
+	ExpectStr(t, "trim(\"  x y \\t\")", "x y")
+	ExpectBool(t, "startsWith(\"hello\", \"he\")", true)
+	ExpectBool(t, "endsWith(\"hello\", \"lo\")", true)
+	ExpectBool(t, "contains(\"hello\", \"ell\")", true)
+	ExpectBool(t, "contains([1, 2], 2)", true)
+	ExpectBool(t, "contains({a: 1}, \"a\")", true)
+	ExpectInt(t, "abs(-7)", 7)
+	ExpectFloat(t, "abs(-2.5)", 2.5)
+	ExpectInt(t, "min(3, 5)", 3)
+	ExpectInt(t, "max(3, 5)", 5)
+	ExpectFloat(t, "min(3, 2.5)", 2.5)
+	ExpectFloat(t, "max(3, 2.5)", 3.0)
+	ExpectInt(t, "int(\" 42 \")", 42)
+	ExpectInt(t, "int(3.9)", 3)
+	ExpectInt(t, "int(-3.9)", -3)
+	ExpectInt(t, "int(true)", 1)
+	ExpectFloat(t, "float(\" 1.25 \")", 1.25)
+	ExpectFloat(t, "float(2)", 2.0)
+	ExpectStr(t, "str(123)", "123")
+	ExpectStr(t, "str(true)", "true")
+	ExpectStr(t, "str(null)", "null")
+	ExpectStr(t, "str(\"raw\")", "raw")
+	ExpectStr(t, "str([1, \"a\"])", "[1, \"a\"]")
+	ExpectStr(t, "str({b: 2, a: 1})", "{\"a\": 1, \"b\": 2}")
+}
+
+@Test
+fun TestHostFunctionsWhitelist(t: ^testing.Test) {
+	let score: HostFn = (args: List[ExprValue]) => {
+		if args.Len() != 1 {
+			return .Err(ExprError.New(.Runtime, "score expects 1 arg"))
+		}
+		match args[0] {
+			.Str(s) => .Ok(ExprValue.Int(s.Len() * 10))
+			_ => .Err(ExprError.New(.TypeMismatch, "score expects Str"))
+		}
+	}
+	let funcs: Map[String, HostFn] = ["score": score]
+	let env: Env = ["role": ExprValue.Str("admin")]
+	let prog = match Compile("score(role) + 1") {
+		.Ok(p) => p
+		.Err(e) => {
+			t.Fail("compile host call failed: " + e.ToString())
+			panic "unreachable"
+		}
+	}
+	let v = match prog.EvalWithFuncs(env, funcs) {
+		.Ok(x) => x
+		.Err(e) => {
+			t.Fail("host fn eval failed: " + e.ToString())
+			ExprValue.Null
+		}
+	}
+	t.Equal(v, ExprValue.Int(51))
+	match prog.Eval(env) {
+		.Ok(_) => t.Fail("host function without whitelist must fail")
+		.Err(e) => t.Assert(e.kind == .UnknownFunc)
+	}
+	match Eval("missingHost(1)", EmptyEnv()) {
+		.Ok(_) => t.Fail("unknown host function must fail")
+		.Err(e) => t.Assert(e.kind == .UnknownFunc)
+	}
+}
+
+@Test
+fun TestErrorsAndInvalidInput(t: ^testing.Test) {
+	let env = EmptyEnv()
+	ExpectEvalKind(t, "nope", env, .UnknownIdent, "undefined var")
+	ExpectEvalKind(t, "u.missing", ["u": ExprValue.Obj([:])], .Runtime, "missing member")
+	ExpectEvalKind(t, "u[\"missing\"]", ["u": ExprValue.Obj([:])], .Runtime, "missing key")
+	ExpectEvalKind(t, "[1, 2][5]", env, .Runtime, "array oob")
+	ExpectEvalKind(t, "\"ab\"[5]", env, .Runtime, "string oob")
+	ExpectEvalKind(t, "[1][\"x\"]", env, .TypeMismatch, "array index type")
+	ExpectEvalKind(t, "\"a\" + 1", env, .TypeMismatch, "string plus int")
+	ExpectEvalKind(t, "1 + null", env, .TypeMismatch, "int plus null")
+	ExpectEvalKind(t, "1 ? 2 : 3", env, .TypeMismatch, "non-bool ternary")
+	ExpectEvalKind(t, "!1", env, .TypeMismatch, "non-bool not")
+	ExpectEvalKind(t, "1 && true", env, .TypeMismatch, "non-boolet and")
+	ExpectEvalKind(t, "true && 1", env, .TypeMismatch, "and rhs non-bool")
+	ExpectEvalKind(t, "false || 1", env, .TypeMismatch, "or rhs non-bool")
+	ExpectEvalKind(t, "1 < \"a\"", env, .TypeMismatch, "compare mismatch")
+	ExpectEvalKind(t, "1 in \"abc\"", env, .TypeMismatch, "in mismatch")
+	ExpectEvalKind(t, "len(1)", env, .TypeMismatch, "len wrong type")
+	ExpectEvalKind(t, "int(\"abc\")", env, .Runtime, "int parse")
+	ExpectEvalKind(t, "int(\"999999999999999999999\")", env, .Runtime, "int overflow parse")
+	ExpectEvalKind(t, "abs(-9223372036854775807 - 1)", env, .Runtime, "abs i64 min")
+	ExpectEvalKind(t, "int(1e300)", env, .Runtime, "int float out of range")
+	ExpectEvalKind(t, "float(\"nan\")", env, .Runtime, "float nan")
+	ExpectEvalKind(t, "1 / 0", env, .DivByZero, "int div0")
+	ExpectEvalKind(t, "1 % 0", env, .DivByZero, "int mod0")
+	ExpectEvalKind(t, "(-9223372036854775807 - 1) / -1", env, .Runtime, "i64 min div -1")
+	ExpectEvalKind(t, "(-9223372036854775807 - 1) * -1", env, .Runtime, "i64 mul overflow")
+	ExpectEvalKind(t, "9223372036854775807 + 1", env, .Runtime, "i64 add overflow")
+	ExpectEvalKind(t, "-(-9223372036854775807 - 1)", env, .Runtime, "i64 neg overflow")
+	ExpectEvalKind(t, "1.0 / 0.0", env, .DivByZero, "float div0")
+	ExpectCompileKind(t, "", .Syntax, "empty")
+	ExpectCompileKind(t, "1 2", .Syntax, "trailing")
+	ExpectCompileKind(t, "a = 1", .Syntax, "assignment")
+	ExpectCompileKind(t, "1 $ 2", .Syntax, "illegal char")
+	ExpectCompileKind(t, "len()", .Syntax, "builtin arity")
+	ExpectCompileKind(t, "min(1)", .Syntax, "builtin arity 2")
+	ExpectCompileKind(t, "\"unterminated", .Syntax, "unterminated string")
+	ExpectCompileKind(t, "\"\\q\"", .Syntax, "bad escape")
+}
+
+@Test
+fun TestCompileOnceEvaluateManyAndOptions(t: ^testing.Test) {
+	let prog = match Compile("user.age >= minAge && user.role in allowedRoles") {
+		.Ok(p) => p
+		.Err(e) => {
+			t.Fail("compile failed: " + e.ToString())
+			panic "unreachable"
+		}
+	}
+	t.Assert(prog.InstructionCount() > 0)
+	let roles: List[ExprValue] = [ExprValue.Str("admin"), ExprValue.Str("ops")]
+	let env1: Env = ["user": ExprValue.Obj(["age": ExprValue.Int(20), "role": ExprValue.Str("admin")]), "minAge": ExprValue.Int(18), "allowedRoles": ExprValue.Arr(roles)]
+	let env2: Env = ["user": ExprValue.Obj(["age": ExprValue.Int(15), "role": ExprValue.Str("guest")]), "minAge": ExprValue.Int(18), "allowedRoles": ExprValue.Arr(roles)]
+	match prog.Eval(env1) {
+		.Ok(v) => t.Equal(v, ExprValue.Bool(true))
+		.Err(e) => t.Fail("eval1 failed: " + e.ToString())
+	}
+	match prog.Eval(env2) {
+		.Ok(v) => t.Equal(v, ExprValue.Bool(false))
+		.Err(e) => t.Fail("eval2 failed: " + e.ToString())
+	}
+	var badLimits = ExprLimits.Default()
+	badLimits.maxSteps = 0
+	match badLimits.Validate() {
+		.Ok(_) => t.Fail("zero maxSteps must fail validation")
+		.Err(e) => t.Assert(e.kind == .LimitExceeded)
+	}
+	let tight = ExprLimits{ maxSteps: 2 }
+	match CompileWithLimits("1 + 2 + 3", tight) {
+		.Ok(p) => match p.Eval(EmptyEnv()) {
+			.Ok(_) => t.Fail("step budget must trip")
+			.Err(e) => t.Assert(e.kind == .LimitExceeded)
+		}
+		.Err(e) => t.Fail("compile with custom limits failed: " + e.ToString())
+	}
+	match CompileWithLimits("user.age >= minAge && user.role in allowedRoles", ExprLimits{ maxSteps: 2 }) {
+		.Ok(p) => match p.Eval(env1) {
+			.Ok(_) => t.Fail("program step budget must trip")
+			.Err(e) => t.Assert(e.kind == .LimitExceeded)
+		}
+		.Err(e) => t.Fail("compile env program failed: " + e.ToString())
+	}
+}
+
+@Test
+fun TestStringBuiltinsAndResultLimits(t: ^testing.Test) {
+	let env = EmptyEnv()
+	let long = "x".Repeat(40)
+	let limits = ExprLimits{ maxStringBytes: 20 }
+	let longEnv: Env = ["x": ExprValue.Str(long)]
+	match CompileWithLimits("lower(x)", limits) {
+		.Ok(p) => match p.Eval(longEnv) {
+			.Ok(_) => t.Fail("lower over maxStringBytes must fail")
+			.Err(e) => t.Assert(e.kind == .LimitExceeded)
+		}
+		.Err(e) => t.Fail("compile lower failed: " + e.ToString())
+	}
+	match CompileWithLimits("x + x", limits) {
+		.Ok(p) => match p.Eval(longEnv) {
+			.Ok(_) => t.Fail("concat over maxStringBytes must fail")
+			.Err(e) => t.Assert(e.kind == .LimitExceeded)
+		}
+		.Err(e) => t.Fail("compile concat failed: " + e.ToString())
+	}
+	match CompileWithLimits("str([x])", limits) {
+		.Ok(p) => match p.Eval(longEnv) {
+			.Ok(_) => t.Fail("str over maxStringBytes must fail")
+			.Err(e) => t.Assert(e.kind == .LimitExceeded)
+		}
+		.Err(e) => t.Fail("compile str failed: " + e.ToString())
+	}
+	ExpectStr(t, "\"héllo\"[1]", "é")
+	ExpectStr(t, "\"你好\"[1]", "好")
+	ExpectInt(t, "len(\"你好\")", 6)
+}

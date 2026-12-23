@@ -1,0 +1,350 @@
+//! Checked arithmetic, comparisons, `in`, indexing, and unary operations for the VM.
+
+import core.math
+import std.strings
+
+fun TypeErr(opName: String, l: ExprValue, r: ExprValue) -> ExprError {
+	ExprError.New(.TypeMismatch, "operator '" + opName + "' cannot apply to " + ValueTypeName(l) + " and " + ValueTypeName(r))
+}
+
+fun FloatChecked(x: F64, opName: String) -> ExprValue ! ExprError {
+	if !math.IsFinite(x) {
+		return .Err(ExprError.New(.Runtime, "float overflow in '" + opName + "'"))
+	}
+	.Ok(ExprValue.Float(x))
+}
+
+/// Applies unary minus with I64.MIN overflow protection.
+fun NegValue(v: ExprValue) -> ExprValue ! ExprError {
+	match v {
+		.Int(n) => {
+			if n == I64.MIN {
+				return .Err(ExprError.New(.Runtime, "integer overflow in unary '-'"))
+			}
+			.Ok(ExprValue.Int(-n))
+		}
+		.Float(f) => .Ok(ExprValue.Float(-f))
+		_ => .Err(ExprError.New(.TypeMismatch, "unary '-' expects Int or Float, got " + ValueTypeName(v)))
+	}
+}
+
+/// Applies logical negation; operand must be `Bool`.
+fun NotValue(v: ExprValue) -> ExprValue ! ExprError {
+	match v {
+		.Bool(b) => .Ok(ExprValue.Bool(!b))
+		_ => .Err(ExprError.New(.TypeMismatch, "operator '!' expects Bool, got " + ValueTypeName(v)))
+	}
+}
+
+/// Adds numbers with checked overflow or concatenates two strings under `maxStringBytes`.
+fun AddValues(l: ExprValue, r: ExprValue, limits: ExprLimits) -> ExprValue ! ExprError {
+	match l {
+		.Int(a) => match r {
+			.Int(b) => {
+				let v = match a.CheckedAdd(b) {
+					.Some(x) => x
+					.None => return .Err(ExprError.New(.Runtime, "integer overflow in '+'"))
+				}
+				.Ok(ExprValue.Int(v))
+			}
+			.Float(b) => FloatChecked(a as F64 + b, "+")
+			_ => .Err(TypeErr("+", l, r))
+		}
+		.Float(a) => match r {
+			.Int(b) => FloatChecked(a + b as F64, "+")
+			.Float(b) => FloatChecked(a + b, "+")
+			_ => .Err(TypeErr("+", l, r))
+		}
+		.Str(a) => match r {
+			.Str(b) => {
+				if a.Len() > limits.maxStringBytes - b.Len() {
+					return .Err(ExprError.New(.LimitExceeded, "string concatenation exceeds maxStringBytes"))
+				}
+				.Ok(ExprValue.Str(a + b))
+			}
+			_ => .Err(TypeErr("+", l, r))
+		}
+		_ => .Err(TypeErr("+", l, r))
+	}
+}
+
+/// Subtracts numbers with checked overflow.
+fun SubValues(l: ExprValue, r: ExprValue) -> ExprValue ! ExprError {
+	match l {
+		.Int(a) => match r {
+			.Int(b) => {
+				let v = match a.CheckedSub(b) {
+					.Some(x) => x
+					.None => return .Err(ExprError.New(.Runtime, "integer overflow in '-'"))
+				}
+				.Ok(ExprValue.Int(v))
+			}
+			.Float(b) => FloatChecked(a as F64 - b, "-")
+			_ => .Err(TypeErr("-", l, r))
+		}
+		.Float(a) => match r {
+			.Int(b) => FloatChecked(a - b as F64, "-")
+			.Float(b) => FloatChecked(a - b, "-")
+			_ => .Err(TypeErr("-", l, r))
+		}
+		_ => .Err(TypeErr("-", l, r))
+	}
+}
+
+/// Multiplies numbers with checked overflow.
+fun MulValues(l: ExprValue, r: ExprValue) -> ExprValue ! ExprError {
+	match l {
+		.Int(a) => match r {
+			.Int(b) => {
+				let v = match a.CheckedMul(b) {
+					.Some(x) => x
+					.None => return .Err(ExprError.New(.Runtime, "integer overflow in '*'"))
+				}
+				.Ok(ExprValue.Int(v))
+			}
+			.Float(b) => FloatChecked(a as F64 * b, "*")
+			_ => .Err(TypeErr("*", l, r))
+		}
+		.Float(a) => match r {
+			.Int(b) => FloatChecked(a * b as F64, "*")
+			.Float(b) => FloatChecked(a * b, "*")
+			_ => .Err(TypeErr("*", l, r))
+		}
+		_ => .Err(TypeErr("*", l, r))
+	}
+}
+
+/// Divides numbers; integer and float zero divisors and `I64.MIN / -1` fail with `.Runtime`.
+fun DivValues(l: ExprValue, r: ExprValue) -> ExprValue ! ExprError {
+	match l {
+		.Int(a) => match r {
+			.Int(b) => {
+				if b == 0 { return .Err(ExprError.New(.DivByZero, "division by zero")) }
+				if a == I64.MIN && b == -1 {
+					return .Err(ExprError.New(.Runtime, "integer overflow in '/'"))
+				}
+				.Ok(ExprValue.Int(a / b))
+			}
+			.Float(b) => {
+				if b == 0.0 { return .Err(ExprError.New(.DivByZero, "float division by zero")) }
+				FloatChecked(a as F64 / b, "/")
+			}
+			_ => .Err(TypeErr("/", l, r))
+		}
+		.Float(a) => match r {
+			.Int(b) => {
+				let bf = b as F64
+				if bf == 0.0 {
+					return .Err(ExprError.New(.DivByZero, "float division by zero"))
+				}
+				FloatChecked(a / bf, "/")
+			}
+			.Float(b) => {
+				if b == 0.0 { return .Err(ExprError.New(.DivByZero, "float division by zero")) }
+				FloatChecked(a / b, "/")
+			}
+			_ => .Err(TypeErr("/", l, r))
+		}
+		_ => .Err(TypeErr("/", l, r))
+	}
+}
+
+/// Computes numeric remainder; zero divisors fail with `.DivByZero`.
+fun ModValues(l: ExprValue, r: ExprValue) -> ExprValue ! ExprError {
+	match l {
+		.Int(a) => match r {
+			.Int(b) => {
+				if b == 0 { return .Err(ExprError.New(.DivByZero, "division by zero in '%'")) }
+				if a == I64.MIN && b == -1 { return .Ok(ExprValue.Int(0)) }
+				.Ok(ExprValue.Int(a % b))
+			}
+			.Float(b) => {
+				if b == 0.0 {
+					return .Err(ExprError.New(.DivByZero, "float division by zero in '%'"))
+				}
+				let af = a as F64
+				FloatChecked(af - math.Trunc(af / b) * b, "%")
+			}
+			_ => .Err(TypeErr("%", l, r))
+		}
+		.Float(a) => match r {
+			.Int(b) => {
+				let bf = b as F64
+				if bf == 0.0 {
+					return .Err(ExprError.New(.DivByZero, "float division by zero in '%'"))
+				}
+				FloatChecked(a - math.Trunc(a / bf) * bf, "%")
+			}
+			.Float(b) => {
+				if b == 0.0 {
+					return .Err(ExprError.New(.DivByZero, "float division by zero in '%'"))
+				}
+				FloatChecked(a - math.Trunc(a / b) * b, "%")
+			}
+			_ => .Err(TypeErr("%", l, r))
+		}
+		_ => .Err(TypeErr("%", l, r))
+	}
+}
+
+fun CmpF(a: F64, b: F64) -> I64 {
+	if a < b { return -1 }
+	if a > b { return 1 }
+	0
+}
+
+/// Compares two values, returning `.None` when the pair is not orderable.
+fun CmpValues(l: ExprValue, r: ExprValue) -> ?I64 {
+	match l {
+		.Int(a) => match r {
+			.Int(b) => .Some(if a < b {
+				-1
+			} else if a > b {
+				1
+			} else {
+				0
+			})
+			.Float(b) => .Some(CmpF(a as F64, b))
+			_ => .None
+		}
+		.Float(a) => match r {
+			.Int(b) => .Some(CmpF(a, b as F64))
+			.Float(b) => .Some(CmpF(a, b))
+			_ => .None
+		}
+		.Str(a) => match r {
+			.Str(b) => .Some(if a == b {
+				0
+			} else if a < b {
+				-1
+			} else {
+				1
+			})
+			_ => .None
+		}
+		_ => .None
+	}
+}
+
+/// Evaluates `l in r` over arrays (membership), objects (key presence), and strings (substring).
+fun InValues(l: ExprValue, r: ExprValue) -> ExprValue ! ExprError {
+	match r {
+		.Arr(items) => {
+			var i = 0
+			for i < items.Len() {
+				if ValuesEqual(l, items[i]) { return .Ok(ExprValue.Bool(true)) }
+				i += 1
+			}
+			.Ok(ExprValue.Bool(false))
+		}
+		.Obj(m) => match l {
+			.Str(key) => .Ok(ExprValue.Bool(m.Has(key)))
+			_ => .Err(ExprError.New(.TypeMismatch, "left operand of 'in' must be Str when right side is Obj"))
+		}
+		.Str(hay) => match l {
+			.Str(needle) => .Ok(ExprValue.Bool(hay.Contains(needle)))
+			_ => .Err(ExprError.New(.TypeMismatch, "left operand of 'in' must be Str when right side is Str"))
+		}
+		_ => .Err(ExprError.New(.TypeMismatch, "operator 'in' expects Arr, Obj, or Str on the right, got " + ValueTypeName(r)))
+	}
+}
+
+/// Applies equality/inequality/relational operators.
+fun CompareOp(l: ExprValue, r: ExprValue, op: AstOp) -> ExprValue ! ExprError {
+	if op == .Eq { return .Ok(ExprValue.Bool(ValuesEqual(l, r))) }
+	if op == .Ne { return .Ok(ExprValue.Bool(!ValuesEqual(l, r))) }
+	let cmp = match CmpValues(l, r) {
+		.Some(c) => c
+		.None => return .Err(ExprError.New(.TypeMismatch, "comparison '" + AstOpName(op) + "' cannot apply to " + ValueTypeName(l) + " and " + ValueTypeName(r)))
+	}
+	let res = if op == .Lt {
+		cmp < 0
+	} else if op == .Le {
+		cmp <= 0
+	} else if op == .Gt {
+		cmp > 0
+	} else {
+		cmp >= 0
+	}
+	.Ok(ExprValue.Bool(res))
+}
+
+/// Returns the source operator spelling for diagnostics.
+fun AstOpName(op: AstOp) -> String {
+	match op {
+		.Eq => "=="
+		.Ne => "!="
+		.Lt => "<"
+		.Le => "<="
+		.Gt => ">"
+		.Ge => ">="
+		.In => "in"
+		.Add => "+"
+		.Sub => "-"
+		.Mul => "*"
+		.Div => "/"
+		.Mod => "%"
+		.Neg => "-"
+		.Not => "!"
+		.And => "&&"
+		.Or => "||"
+	}
+}
+
+fun Utf8SeqLen(first: U8) -> I64 {
+	if first < 0x80u8 { return 1 }
+	if first >= 0xC2u8 && first <= 0xDFu8 { return 2 }
+	if first >= 0xE0u8 && first <= 0xEFu8 { return 3 }
+	if first >= 0xF0u8 && first <= 0xF4u8 { return 4 }
+	1
+}
+
+fun CharByteStart(s: String, charIdx: I64) -> I64 {
+	if charIdx < 0 { return -1 }
+	var pos: I64 = 0
+	var idx: I64 = 0
+	for pos < s.Len() {
+		if idx == charIdx { return pos }
+		let step = Utf8SeqLen(s.ByteAt(pos))
+		pos += step
+		idx += 1
+	}
+	-1
+}
+
+/// Indexes arrays by non-negative Int, objects by Str key, and strings by UTF-8 code point index.
+fun IndexValue(target: ExprValue, idx: ExprValue) -> ExprValue ! ExprError {
+	match target {
+		.Arr(items) => match idx {
+			.Int(i) => {
+				if i < 0 || i >= items.Len() {
+					return .Err(ExprError.New(.Runtime, "array index " + i.ToString() + " out of bounds"))
+				}
+				.Ok(items[i])
+			}
+			_ => .Err(ExprError.New(.TypeMismatch, "array index must be Int, got " + ValueTypeName(idx)))
+		}
+		.Obj(m) => match idx {
+			.Str(key) => match m.Get(key) {
+				.Some(v) => .Ok(v)
+				.None => .Err(ExprError.New(.Runtime, "object key not found: '" + key + "'"))
+			}
+			_ => .Err(ExprError.New(.TypeMismatch, "object index must be Str, got " + ValueTypeName(idx)))
+		}
+		.Str(s) => match idx {
+			.Int(i) => {
+				let start = CharByteStart(s, i)
+				if start < 0 {
+					return .Err(ExprError.New(.Runtime, "string index " + i.ToString() + " out of bounds"))
+				}
+				var end = start + Utf8SeqLen(s.ByteAt(start))
+				if end > s.Len() {
+					end = s.Len()
+				}
+				.Ok(ExprValue.Str(s.Slice(start, end)))
+			}
+			_ => .Err(ExprError.New(.TypeMismatch, "string index must be Int, got " + ValueTypeName(idx)))
+		}
+		_ => .Err(ExprError.New(.TypeMismatch, "cannot index " + ValueTypeName(target)))
+	}
+}

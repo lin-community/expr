@@ -1,0 +1,36 @@
+//! `lin-community/expr` — safe pure-Lin expression and rule engine.
+//!
+//! Pipeline: lexer -> Pratt precedence parser -> Flat Arena AST (`NodeId = I32`)
+//! -> stack bytecode compiler -> bounded VM. No loops, assignment, IO, network,
+//! regular expressions, or dynamic evaluation are supported.
+
+/// Compiles `src` with default `ExprLimits`.
+pub fun Compile(src: String) -> Program ! ExprError {
+	CompileWithLimits(src, ExprLimits.Default())
+}
+
+/// Compiles `src` with explicit hard budgets.
+pub fun CompileWithLimits(src: String, limits: ExprLimits) -> Program ! ExprError {
+	try limits.Validate()
+	let ast = try Parse(src, limits)
+	CompileAst(ast, limits)
+}
+
+/// One-line compile + evaluate convenience with default limits and no host functions.
+pub fun Eval(src: String, env: Env) -> ExprValue ! ExprError {
+	let program = try Compile(src)
+	program.Eval(env)
+}
+
+def Program {
+	/// Evaluates this compiled program with its compile-time budgets and no host functions.
+	pub fun Eval(self, env: Env) -> ExprValue ! ExprError {
+		let noFuncs: Map[String, HostFn] = [:]
+		EvaluateProgram(self, env, noFuncs)
+	}
+
+	/// Evaluates this compiled program with an explicit `name -> HostFn` whitelist map.
+	pub fun EvalWithFuncs(self, env: Env, funcs: Map[String, HostFn]) -> ExprValue ! ExprError {
+		EvaluateProgram(self, env, funcs)
+	}
+}

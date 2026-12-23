@@ -1,0 +1,215 @@
+//! Dynamic values (`ExprValue`), environment type, deep equality, and safe formatting.
+
+/// Dynamic value produced and consumed by expression evaluation.
+/// Recursive containers are indirect through `List` / `Map` (never direct value recursion).
+pub enum ExprValue {
+	Null
+	Bool(Bool)
+	Int(I64)
+	Float(F64)
+	Str(String)
+	Arr(List[ExprValue])
+	Obj(Map[String, ExprValue])
+}
+
+/// Bindings available to an expression at evaluation time.
+pub type Env = Map[String, ExprValue]
+
+/// Returns the canonical type name used in diagnostics.
+fun ValueTypeName(v: ExprValue) -> String {
+	match v {
+		.Null => "Null"
+		.Bool(_) => "Bool"
+		.Int(_) => "Int"
+		.Float(_) => "Float"
+		.Str(_) => "Str"
+		.Arr(_) => "Arr"
+		.Obj(_) => "Obj"
+	}
+}
+
+/// Deep structural equality across every `ExprValue` variant.
+/// Cross-type comparisons are always `false` (e.g. `Int(1) != Float(1.0)`).
+fun ValuesEqual(a: ExprValue, b: ExprValue) -> Bool {
+	match a {
+		.Null => match b {
+			.Null => true
+			_ => false
+		}
+		.Bool(x) => match b {
+			.Bool(y) => x == y
+			_ => false
+		}
+		.Int(x) => match b {
+			.Int(y) => x == y
+			_ => false
+		}
+		.Float(x) => match b {
+			.Float(y) => x == y
+			_ => false
+		}
+		.Str(x) => match b {
+			.Str(y) => x == y
+			_ => false
+		}
+		.Arr(xs) => match b {
+			.Arr(ys) => {
+				if xs.Len() != ys.Len() { return false }
+				var i = 0
+				for i < xs.Len() {
+					if !ValuesEqual(xs[i], ys[i]) { return false }
+					i += 1
+				}
+				true
+			}
+			_ => false
+		}
+		.Obj(xm) => match b {
+			.Obj(ym) => {
+				if xm.Len() != ym.Len() { return false }
+				let keys = xm.Keys()
+				for k in keys {
+					let xv = match xm.Get(k) {
+						.Some(v) => v
+						.None => return false
+					}
+					let yv = match ym.Get(k) {
+						.Some(v) => v
+						.None => return false
+					}
+					if !ValuesEqual(xv, yv) { return false }
+				}
+				true
+			}
+			_ => false
+		}
+	}
+}
+
+def ExprValue: Eq {
+	/// Deep structural equality so values can be compared with `==` and `t.Equal`.
+	pub fun Eq(self, other: ExprValue) -> Bool {
+		ValuesEqual(self, other)
+	}
+}
+
+const MAX_FORMAT_DEPTH: I64 = 32
+const HEX_DIGITS: Slice[U8] = b"0123456789abcdef"
+
+fun AppendChecked(sb: StringBuilder, s: String, maxBytes: I64) -> Unit ! ExprError {
+	if sb.Len() + s.Len() > maxBytes {
+		return .Err(ExprError.New(.LimitExceeded, "string value exceeds maxStringBytes"))
+	}
+	sb.Append(s)
+	.Ok(.())
+}
+
+fun AppendByteChecked(sb: StringBuilder, b: U8, maxBytes: I64) -> Unit ! ExprError {
+	if sb.Len() + 1 > maxBytes {
+		return .Err(ExprError.New(.LimitExceeded, "string value exceeds maxStringBytes"))
+	}
+	sb.AppendByte(b)
+	.Ok(.())
+}
+
+fun AppendQuoted(sb: StringBuilder, s: String, maxBytes: I64) -> Unit ! ExprError {
+	try AppendChecked(sb, "\"", maxBytes)
+	var i = 0
+	for i < s.Len() {
+		let b = s.ByteAt(i)
+		if b == b'"' {
+			try AppendChecked(sb, "\\\"", maxBytes)
+		} else if b == b'\\' {
+			try AppendChecked(sb, "\\\\", maxBytes)
+		} else if b == b'\n' {
+			try AppendChecked(sb, "\\n", maxBytes)
+		} else if b == b'\r' {
+			try AppendChecked(sb, "\\r", maxBytes)
+		} else if b == b'\t' {
+			try AppendChecked(sb, "\\t", maxBytes)
+		} else if b == 0x08u8 {
+			try AppendChecked(sb, "\\b", maxBytes)
+		} else if b == 0x0Cu8 {
+			try AppendChecked(sb, "\\f", maxBytes)
+		} else if b < 0x20u8 {
+			try AppendChecked(sb, "\\u00", maxBytes)
+			try AppendByteChecked(sb, HEX_DIGITS[b as I64 >> 4 & 15], maxBytes)
+			try AppendByteChecked(sb, HEX_DIGITS[b as I64 & 15], maxBytes)
+		} else {
+			try AppendByteChecked(sb, b, maxBytes)
+		}
+		i += 1
+	}
+	try AppendChecked(sb, "\"", maxBytes)
+	.Ok(.())
+}
+
+fun WriteFormatted(sb: StringBuilder, v: ExprValue, quoteStr: Bool, depth: I64, maxBytes: I64) -> Unit ! ExprError {
+	if depth > MAX_FORMAT_DEPTH {
+		return .Err(ExprError.New(.LimitExceeded, "value nesting exceeds format depth"))
+	}
+	match v {
+		.Null => try AppendChecked(sb, "null", maxBytes)
+		.Bool(b) => try AppendChecked(sb, if b { "true" } else { "false" }, maxBytes)
+		.Int(n) => try AppendChecked(sb, n.ToString(), maxBytes)
+		.Float(f) => try AppendChecked(sb, f.ToString(), maxBytes)
+		.Str(s) => {
+			if quoteStr {
+				try AppendQuoted(sb, s, maxBytes)
+			} else {
+				try AppendChecked(sb, s, maxBytes)
+			}
+		}
+		.Arr(items) => {
+			try AppendChecked(sb, "[", maxBytes)
+			var i = 0
+			for i < items.Len() {
+				if i > 0 {
+					try AppendChecked(sb, ", ", maxBytes)
+				}
+				try WriteFormatted(sb, items[i], true, depth + 1, maxBytes)
+				i += 1
+			}
+			try AppendChecked(sb, "]", maxBytes)
+		}
+		.Obj(m) => {
+			try AppendChecked(sb, "{", maxBytes)
+			let keys = m.Keys()
+			keys.Sort()
+			var i = 0
+			for i < keys.Len() {
+				if i > 0 {
+					try AppendChecked(sb, ", ", maxBytes)
+				}
+				let k = keys[i]
+				try AppendQuoted(sb, k, maxBytes)
+				try AppendChecked(sb, ": ", maxBytes)
+				let val = match m.Get(k) {
+					.Some(x) => x
+					.None => ExprValue.Null
+				}
+				try WriteFormatted(sb, val, true, depth + 1, maxBytes)
+				i += 1
+			}
+			try AppendChecked(sb, "}", maxBytes)
+		}
+	}
+	.Ok(.())
+}
+
+/// Formats a value as a bounded string (top-level `Str` is emitted unquoted).
+fun FormatValue(v: ExprValue, maxBytes: I64) -> String ! ExprError {
+	let sb = StringBuilder.WithCapacity(32)
+	try WriteFormatted(sb, v, false, 0, maxBytes)
+	.Ok(sb.Build())
+}
+
+def ExprValue: ToString {
+	/// Best-effort deterministic display used by diagnostics and `str`.
+	pub fun ToString(self) -> String {
+		match FormatValue(self, 65536) {
+			.Ok(s) => s
+			.Err(_) => "<value>"
+		}
+	}
+}

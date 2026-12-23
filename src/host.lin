@@ -1,0 +1,4 @@
+//! Host pure-function signature for explicit whitelist maps.
+
+/// A pure host function callable from expressions as `name(arg1, ...)`.
+pub type HostFn = (List[ExprValue]) -> ExprValue ! ExprError

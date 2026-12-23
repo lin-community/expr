@@ -1,0 +1,112 @@
+//! Flat-arena AST: nodes live in one `List[AstNode]` and link by `NodeId = I32`.
+
+/// Index into the flat AST node arena.
+type NodeId = I32
+
+/// AST node category.
+enum NodeKind {
+	NullLit
+	BoolLit
+	IntLit
+	FloatLit
+	StrLit
+	Var
+	ArrayLit
+	ObjectLit
+	Unary
+	Binary
+	Ternary
+	Member
+	Index
+	Call
+}
+
+/// Unary and binary operator tags stored on AST and bytecode nodes.
+enum AstOp {
+	Or
+	And
+	Eq
+	Ne
+	Lt
+	Le
+	Gt
+	Ge
+	In
+	Add
+	Sub
+	Mul
+	Div
+	Mod
+	Neg
+	Not
+}
+
+/// One flat AST node. Children are `NodeId` indices; never a direct recursive value.
+struct AstNode {
+	kind: NodeKind
+	op: AstOp = .Add
+	a: NodeId = -1
+	b: NodeId = -1
+	c: NodeId = -1
+	depth: I32 = 1
+	intVal: I64 = 0
+	floatVal: F64 = 0.0
+	boolVal: Bool = false
+	strVal: String = ""
+	children: List[NodeId] = []
+}
+
+/// Completed AST arena plus root node index.
+struct Ast {
+	nodes: List[AstNode]
+	root: NodeId = -1
+}
+
+def Ast {
+	/// Creates an empty arena with initial capacity for small expressions.
+	fun New() -> Ast {
+		Ast{ nodes: List[AstNode].WithCapacity(16); root: -1 }
+	}
+
+	/// Appends a node and returns its `NodeId`.
+	fun Add(var self, node: AstNode) -> NodeId {
+		let id = self.nodes.Len() as I32
+		self.nodes.Push(node)
+		id
+	}
+
+	/// Returns a copy of the node at `id`.
+	fun Node(self, id: NodeId) -> AstNode {
+		self.nodes[id as I64]
+	}
+
+	/// Returns the recorded structural depth of node `id` (`0` for `-1`).
+	fun DepthOf(self, id: NodeId) -> I32 {
+		if id < 0 { return 0 }
+		self.nodes[id as I64].depth
+	}
+
+	/// Returns the number of arena nodes.
+	fun NodeCount(self) -> I64 {
+		self.nodes.Len()
+	}
+}
+
+/// Computes `1 + max(a, b)` as I32 depth for binary nodes.
+fun Depth2(a: I32, b: I32) -> I32 {
+	if a > b {
+		a + 1
+	} else {
+		b + 1
+	}
+}
+
+/// Computes `1 + max(a, b, c)` as I32 depth for ternary nodes.
+fun Depth3(a: I32, b: I32, c: I32) -> I32 {
+	let m = if a > b { a } else { b }
+	if m > c {
+		m + 1
+	} else {
+		c + 1
+	}
+}

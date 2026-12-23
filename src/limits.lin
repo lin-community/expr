@@ -1,0 +1,60 @@
+//! Hard resource budgets checked before allocation, recursion, or VM execution.
+
+const DEFAULT_MAX_EXPR_BYTES: I64 = 16384
+const DEFAULT_MAX_TOKENS: I64 = 2048
+const DEFAULT_MAX_AST_DEPTH: I64 = 64
+const DEFAULT_MAX_INSTRUCTIONS: I64 = 4096
+const DEFAULT_MAX_STEPS: I64 = 10000
+const DEFAULT_MAX_STACK: I64 = 256
+const DEFAULT_MAX_STRING_BYTES: I64 = 65536
+
+/// Hard resource budgets enforced by every compile and evaluation entry point.
+pub struct ExprLimits {
+	/// Maximum UTF-8 byte length of the source expression (default 16384).
+	pub maxExprBytes: I64 = DEFAULT_MAX_EXPR_BYTES
+	/// Maximum number of lexer tokens excluding EOF (default 2048).
+	pub maxTokens: I64 = DEFAULT_MAX_TOKENS
+	/// Maximum parser recursion / flat-arena AST depth (default 64).
+	pub maxAstDepth: I64 = DEFAULT_MAX_AST_DEPTH
+	/// Maximum emitted bytecode instructions per compiled program (default 4096).
+	pub maxInstructions: I64 = DEFAULT_MAX_INSTRUCTIONS
+	/// Maximum VM instruction dispatches per evaluation (default 10000).
+	pub maxSteps: I64 = DEFAULT_MAX_STEPS
+	/// Maximum operand stack depth during evaluation (default 256).
+	pub maxStack: I64 = DEFAULT_MAX_STACK
+	/// Maximum UTF-8 byte length of any produced string value (default 65536).
+	pub maxStringBytes: I64 = DEFAULT_MAX_STRING_BYTES
+}
+
+def ExprLimits {
+	/// Returns the default production budgets.
+	pub fun Default() -> ExprLimits {
+		ExprLimits{}
+	}
+
+	/// Validates that every configured budget is strictly positive.
+	fun Validate(self) -> Unit ! ExprError {
+		if self.maxExprBytes <= 0 {
+			return .Err(ExprError.New(.LimitExceeded, "maxExprBytes must be > 0"))
+		}
+		if self.maxTokens <= 0 {
+			return .Err(ExprError.New(.LimitExceeded, "maxTokens must be > 0"))
+		}
+		if self.maxAstDepth <= 0 {
+			return .Err(ExprError.New(.LimitExceeded, "maxAstDepth must be > 0"))
+		}
+		if self.maxInstructions <= 0 {
+			return .Err(ExprError.New(.LimitExceeded, "maxInstructions must be > 0"))
+		}
+		if self.maxSteps <= 0 {
+			return .Err(ExprError.New(.LimitExceeded, "maxSteps must be > 0"))
+		}
+		if self.maxStack <= 0 {
+			return .Err(ExprError.New(.LimitExceeded, "maxStack must be > 0"))
+		}
+		if self.maxStringBytes <= 0 {
+			return .Err(ExprError.New(.LimitExceeded, "maxStringBytes must be > 0"))
+		}
+		.Ok(.())
+	}
+}

@@ -1,0 +1,10 @@
+[package]
+name = "expr"
+version = "0.1.0"
+entry = "src"
+lin = ">=0.20.0"
+description = "Pure-Lin safe expression and rule engine with a lexer, Pratt parser, flat-arena AST, stack bytecode compiler, and bounded VM."
+description_zh = "纯 Lin 安全表达式与规则引擎：词法器、Pratt 优先级解析器、扁平 Arena AST、栈式字节码编译器与有界 VM。"
+license = "Apache-2.0"
+
+[dependencies]

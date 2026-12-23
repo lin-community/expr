@@ -1,0 +1,208 @@
+//! Built-in pure functions evaluated safely under `ExprLimits`.
+
+import core.math
+import std.strings
+
+const F64_I64_MIN: F64 = -9223372036854775808.0
+const F64_I64_MAX_EXCLUSIVE: F64 = 9223372036854775808.0
+
+fun WrongArgs(name: String, got: I64, want: I64) -> ExprError {
+	ExprError.New(.Runtime, name + " expects " + want.ToString() + " argument(s), got " + got.ToString())
+}
+
+fun CheckStringLen(s: String, limits: ExprLimits) -> String ! ExprError {
+	if s.Len() > limits.maxStringBytes {
+		return .Err(ExprError.New(.LimitExceeded, "string result exceeds maxStringBytes"))
+	}
+	.Ok(s)
+}
+
+fun IntMin(a: I64, b: I64) -> I64 {
+	if a < b {
+		a
+	} else {
+		b
+	}
+}
+
+fun IntMax(a: I64, b: I64) -> I64 {
+	if a > b {
+		a
+	} else {
+		b
+	}
+}
+
+fun BuiltinContains(container: ExprValue, needle: ExprValue) -> ExprValue ! ExprError {
+	match container {
+		.Str(s) => match needle {
+			.Str(sub) => .Ok(ExprValue.Bool(s.Contains(sub)))
+			_ => .Err(ExprError.New(.TypeMismatch, "contains() string haystack expects a string needle"))
+		}
+		.Arr(items) => {
+			var i = 0
+			for i < items.Len() {
+				if ValuesEqual(items[i], needle) { return .Ok(ExprValue.Bool(true)) }
+				i += 1
+			}
+			.Ok(ExprValue.Bool(false))
+		}
+		.Obj(m) => match needle {
+			.Str(key) => .Ok(ExprValue.Bool(m.Has(key)))
+			_ => .Err(ExprError.New(.TypeMismatch, "contains() object haystack expects a string key"))
+		}
+		_ => .Err(ExprError.New(.TypeMismatch, "contains() expects string, array, or object haystack"))
+	}
+}
+
+fun BuiltinAbs(v: ExprValue) -> ExprValue ! ExprError {
+	match v {
+		.Int(n) => {
+			if n == I64.MIN {
+				return .Err(ExprError.New(.Runtime, "integer overflow in abs()"))
+			}
+			.Ok(ExprValue.Int(if n < 0 { -n } else { n }))
+		}
+		.Float(f) => .Ok(ExprValue.Float(math.Abs(f)))
+		_ => .Err(ExprError.New(.TypeMismatch, "abs() expects Int or Float"))
+	}
+}
+
+fun BuiltinMinMax(args: List[ExprValue], wantMax: Bool) -> ExprValue ! ExprError {
+	let a = args[0]
+	let b = args[1]
+	match a {
+		.Int(x) => match b {
+			.Int(y) => .Ok(ExprValue.Int(if wantMax { IntMax(x, y) } else { IntMin(x, y) }))
+			.Float(yf) => {
+				let xf = x as F64
+				.Ok(ExprValue.Float(if wantMax { math.Max(xf, yf) } else { math.Min(xf, yf) }))
+			}
+			_ => .Err(ExprError.New(.TypeMismatch, "min()/max() expect numeric arguments"))
+		}
+		.Float(xf) => match b {
+			.Int(y) => {
+				let yf = y as F64
+				.Ok(ExprValue.Float(if wantMax { math.Max(xf, yf) } else { math.Min(xf, yf) }))
+			}
+			.Float(yf) => .Ok(ExprValue.Float(if wantMax { math.Max(xf, yf) } else { math.Min(xf, yf) }))
+			_ => .Err(ExprError.New(.TypeMismatch, "min()/max() expect numeric arguments"))
+		}
+		_ => .Err(ExprError.New(.TypeMismatch, "min()/max() expect numeric arguments"))
+	}
+}
+
+fun BuiltinToInt(v: ExprValue) -> ExprValue ! ExprError {
+	match v {
+		.Int(n) => .Ok(ExprValue.Int(n))
+		.Float(f) => {
+			if !math.IsFinite(f) {
+				return .Err(ExprError.New(.Runtime, "int() cannot convert non-finite float"))
+			}
+			let t = math.Trunc(f)
+			if t < F64_I64_MIN || t >= F64_I64_MAX_EXCLUSIVE {
+				return .Err(ExprError.New(.Runtime, "int() float out of I64 range"))
+			}
+			.Ok(ExprValue.Int(t as I64))
+		}
+		.Bool(b) => .Ok(ExprValue.Int(if b { 1 } else { 0 }))
+		.Str(s) => {
+			let trimmed = s.Trim()
+			if trimmed.Len() == 0 {
+				return .Err(ExprError.New(.Runtime, "int() cannot parse empty string"))
+			}
+			let parsed = match I64.Parse(trimmed) {
+				.Some(n) => n
+				.None => return .Err(ExprError.New(.Runtime, "int() invalid integer string: '" + s + "'"))
+			}
+			.Ok(ExprValue.Int(parsed))
+		}
+		_ => .Err(ExprError.New(.TypeMismatch, "int() cannot convert " + ValueTypeName(v)))
+	}
+}
+
+fun BuiltinToFloat(v: ExprValue) -> ExprValue ! ExprError {
+	match v {
+		.Int(n) => .Ok(ExprValue.Float(n as F64))
+		.Float(f) => .Ok(ExprValue.Float(f))
+		.Bool(b) => .Ok(ExprValue.Float(if b { 1.0 } else { 0.0 }))
+		.Str(s) => {
+			let trimmed = s.Trim()
+			if trimmed.Len() == 0 {
+				return .Err(ExprError.New(.Runtime, "float() cannot parse empty string"))
+			}
+			let parsed = match F64.Parse(trimmed) {
+				.Some(f) => f
+				.None => return .Err(ExprError.New(.Runtime, "float() invalid float string: '" + s + "'"))
+			}
+			if !math.IsFinite(parsed) {
+				return .Err(ExprError.New(.Runtime, "float() non-finite result"))
+			}
+			.Ok(ExprValue.Float(parsed))
+		}
+		_ => .Err(ExprError.New(.TypeMismatch, "float() cannot convert " + ValueTypeName(v)))
+	}
+}
+
+/// Executes built-in function `b` on `args` (already evaluated in left-to-right order).
+fun CallBuiltin(b: Builtin, args: List[ExprValue], limits: ExprLimits) -> ExprValue ! ExprError {
+	let want = BuiltinArity(b)
+	if args.Len() != want { return .Err(WrongArgs(b.ToString(), args.Len(), want)) }
+	match b {
+		.Len => match args[0] {
+			.Str(s) => .Ok(ExprValue.Int(s.Len()))
+			.Arr(items) => .Ok(ExprValue.Int(items.Len()))
+			.Obj(m) => .Ok(ExprValue.Int(m.Len()))
+			_ => .Err(ExprError.New(.TypeMismatch, "len() expects Str, Arr, or Obj"))
+		}
+		.Lower => match args[0] {
+			.Str(s) => {
+				if s.Len() > limits.maxStringBytes {
+					return .Err(ExprError.New(.LimitExceeded, "lower() input exceeds maxStringBytes"))
+				}
+				.Ok(ExprValue.Str(s.ToAsciiLower()))
+			}
+			_ => .Err(ExprError.New(.TypeMismatch, "lower() expects Str"))
+		}
+		.Upper => match args[0] {
+			.Str(s) => {
+				if s.Len() > limits.maxStringBytes {
+					return .Err(ExprError.New(.LimitExceeded, "upper() input exceeds maxStringBytes"))
+				}
+				.Ok(ExprValue.Str(s.ToAsciiUpper()))
+			}
+			_ => .Err(ExprError.New(.TypeMismatch, "upper() expects Str"))
+		}
+		.Trim => match args[0] {
+			.Str(s) => {
+				let out = try CheckStringLen(s.Trim(), limits)
+				.Ok(ExprValue.Str(out))
+			}
+			_ => .Err(ExprError.New(.TypeMismatch, "trim() expects Str"))
+		}
+		.StartsWith => match args[0] {
+			.Str(s) => match args[1] {
+				.Str(p) => .Ok(ExprValue.Bool(s.StartsWith(p)))
+				_ => .Err(ExprError.New(.TypeMismatch, "startsWith() expects two Str arguments"))
+			}
+			_ => .Err(ExprError.New(.TypeMismatch, "startsWith() expects two Str arguments"))
+		}
+		.EndsWith => match args[0] {
+			.Str(s) => match args[1] {
+				.Str(p) => .Ok(ExprValue.Bool(s.EndsWith(p)))
+				_ => .Err(ExprError.New(.TypeMismatch, "endsWith() expects two Str arguments"))
+			}
+			_ => .Err(ExprError.New(.TypeMismatch, "endsWith() expects two Str arguments"))
+		}
+		.Contains => BuiltinContains(args[0], args[1])
+		.Abs => BuiltinAbs(args[0])
+		.Min => BuiltinMinMax(args, false)
+		.Max => BuiltinMinMax(args, true)
+		.Int => BuiltinToInt(args[0])
+		.Float => BuiltinToFloat(args[0])
+		.Str => {
+			let out = try FormatValue(args[0], limits.maxStringBytes)
+			.Ok(ExprValue.Str(out))
+		}
+	}
+}

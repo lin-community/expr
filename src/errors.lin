@@ -1,0 +1,57 @@
+//! Structured error types shared by the lexer, parser, bytecode compiler, and VM.
+
+/// Classification of expression compile-time and runtime failures.
+pub enum ExprErrorKind {
+	Syntax
+	TypeMismatch
+	UnknownIdent
+	UnknownFunc
+	DivByZero
+	LimitExceeded
+	Runtime
+}
+
+def ExprErrorKind: ToString {
+	/// Returns the canonical machine-friendly error kind name.
+	pub fun ToString(self) -> String {
+		match self {
+			.Syntax => "Syntax"
+			.TypeMismatch => "TypeMismatch"
+			.UnknownIdent => "UnknownIdent"
+			.UnknownFunc => "UnknownFunc"
+			.DivByZero => "DivByZero"
+			.LimitExceeded => "LimitExceeded"
+			.Runtime => "Runtime"
+		}
+	}
+}
+
+/// Error returned while compiling or evaluating an expression.
+pub struct ExprError {
+	pub kind: ExprErrorKind
+	pub message: String
+	pub position: I64 = -1
+}
+
+def ExprError {
+	/// Creates an error with `kind` and `message`.
+	@NoGC
+	pub fun New(kind: ExprErrorKind, message: String) -> ExprError {
+		ExprError{ kind: kind; message: message; position: -1 }
+	}
+
+	/// Creates an error carrying a source byte/instruction offset when available.
+	@NoGC
+	fun At(kind: ExprErrorKind, message: String, position: I64) -> ExprError {
+		ExprError{ kind: kind; message: message; position: position }
+	}
+}
+
+def ExprError: ToString {
+	/// Formats this error as `Kind: message (at N)` when a position is present.
+	pub fun ToString(self) -> String {
+		let base = if self.message.Len() == 0 { self.kind.ToString() } else { self.kind.ToString() + ": " + self.message }
+		if self.position < 0 { return base }
+		base + " (at " + self.position.ToString() + ")"
+	}
+}

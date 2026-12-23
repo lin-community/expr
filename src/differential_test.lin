@@ -1,0 +1,349 @@
+@file:When(BuildTarget.IS_TEST)
+
+import std.testing
+
+// Minimal ~60-line AST tree-walking reference evaluator used only for differential tests.
+fun TreeWalk(ast: Ast, id: NodeId, env: Env) -> ExprValue ! ExprError {
+	let node = ast.Node(id)
+	match node.kind {
+		.NullLit => .Ok(ExprValue.Null)
+		.BoolLit => .Ok(ExprValue.Bool(node.boolVal))
+		.IntLit => .Ok(ExprValue.Int(node.intVal))
+		.FloatLit => .Ok(ExprValue.Float(node.floatVal))
+		.StrLit => .Ok(ExprValue.Str(node.strVal))
+		.Var => match env.Get(node.strVal) {
+			.Some(v) => .Ok(v)
+			.None => .Err(ExprError.New(.UnknownIdent, "undefined variable '" + node.strVal + "'"))
+		}
+		.ArrayLit => {
+			let items = List[ExprValue].WithCapacity(node.children.Len())
+			var i = 0
+			for i < node.children.Len() {
+				items.Push(try TreeWalk(ast, node.children[i], env))
+				i += 1
+			}
+			.Ok(ExprValue.Arr(items))
+		}
+		.ObjectLit => {
+			let m = Map[String, ExprValue].New()
+			var i = 0
+			for i < node.children.Len() / 2 {
+				let keyVal = try TreeWalk(ast, node.children[i * 2], env)
+				let val = try TreeWalk(ast, node.children[i * 2 + 1], env)
+				match keyVal {
+					.Str(key) => m.Set(key, val)
+					_ => return .Err(ExprError.New(.TypeMismatch, "object literal keys must be strings"))
+				}
+				i += 1
+			}
+			.Ok(ExprValue.Obj(m))
+		}
+		.Unary => {
+			let v = try TreeWalk(ast, node.a, env)
+			if node.op == .Neg {
+				NegValue(v)
+			} else {
+				NotValue(v)
+			}
+		}
+		.Binary => {
+			if node.op == .And {
+				let l = try TreeWalk(ast, node.a, env)
+				match l {
+					.Bool(false) => .Ok(ExprValue.Bool(false))
+					.Bool(true) => {
+						let r = try TreeWalk(ast, node.b, env)
+						match r {
+							.Bool(x) => .Ok(ExprValue.Bool(x))
+							_ => .Err(ExprError.New(.TypeMismatch, "logical && expects Bool"))
+						}
+					}
+					_ => .Err(ExprError.New(.TypeMismatch, "logical && expects Bool"))
+				}
+			} else if node.op == .Or {
+				let l = try TreeWalk(ast, node.a, env)
+				match l {
+					.Bool(true) => .Ok(ExprValue.Bool(true))
+					.Bool(false) => {
+						let r = try TreeWalk(ast, node.b, env)
+						match r {
+							.Bool(x) => .Ok(ExprValue.Bool(x))
+							_ => .Err(ExprError.New(.TypeMismatch, "logical || expects Bool"))
+						}
+					}
+					_ => .Err(ExprError.New(.TypeMismatch, "logical || expects Bool"))
+				}
+			} else {
+				let l = try TreeWalk(ast, node.a, env)
+				let r = try TreeWalk(ast, node.b, env)
+				let limits = ExprLimits.Default()
+				if node.op == .Eq || node.op == .Ne || node.op == .Lt || node.op == .Le || node.op == .Gt || node.op == .Ge {
+					CompareOp(l, r, node.op)
+				} else if node.op == .In {
+					InValues(l, r)
+				} else if node.op == .Add {
+					AddValues(l, r, limits)
+				} else if node.op == .Sub {
+					SubValues(l, r)
+				} else if node.op == .Mul {
+					MulValues(l, r)
+				} else if node.op == .Div {
+					DivValues(l, r)
+				} else {
+					ModValues(l, r)
+				}
+			}
+		}
+		.Ternary => {
+			let cond = try TreeWalk(ast, node.a, env)
+			match cond {
+				.Bool(true) => TreeWalk(ast, node.b, env)
+				.Bool(false) => TreeWalk(ast, node.c, env)
+				_ => .Err(ExprError.New(.TypeMismatch, "ternary condition must be Bool"))
+			}
+		}
+		.Member => {
+			let obj = try TreeWalk(ast, node.a, env)
+			match obj {
+				.Obj(m) => match m.Get(node.strVal) {
+					.Some(v) => .Ok(v)
+					.None => .Err(ExprError.New(.Runtime, "missing member '" + node.strVal + "'"))
+				}
+				_ => .Err(ExprError.New(.TypeMismatch, "member access requires Obj"))
+			}
+		}
+		.Index => {
+			let target = try TreeWalk(ast, node.a, env)
+			let idx = try TreeWalk(ast, node.b, env)
+			IndexValue(target, idx)
+		}
+		.Call => {
+			let args = List[ExprValue].WithCapacity(node.children.Len())
+			var i = 0
+			for i < node.children.Len() {
+				args.Push(try TreeWalk(ast, node.children[i], env))
+				i += 1
+			}
+			let bi = match BuiltinByName(node.strVal) {
+				.Some(b) => b
+				.None => return .Err(ExprError.New(.UnknownFunc, "unknown function '" + node.strVal + "'"))
+			}
+			CallBuiltin(bi, args, ExprLimits.Default())
+		}
+	}
+}
+
+fun DiffNext(state: ^I64) -> I64 {
+	*state = (*state * 1103515245 + 12345) % 2147483648
+	*state
+}
+
+fun DiffPick(state: ^I64, n: I64) -> I64 {
+	DiffNext(state) % n
+}
+
+fun DiffEnv() -> Env {
+	let arr: List[ExprValue] = [ExprValue.Int(1), ExprValue.Int(2), ExprValue.Int(3)]
+	let obj: Map[String, ExprValue] = ["x": ExprValue.Int(7), "y": ExprValue.Str("ok"), "flag": ExprValue.Bool(false)]
+	let nums: List[ExprValue] = [ExprValue.Int(10), ExprValue.Int(20)]
+	let nested: Map[String, ExprValue] = ["name": ExprValue.Str("inner"), "nums": ExprValue.Arr(nums)]
+	["a": ExprValue.Int(3), "b": ExprValue.Int(-2), "c": ExprValue.Float(1.5), "s": ExprValue.Str("Hello"), "t": ExprValue.Str("world"), "flag": ExprValue.Bool(true), "off": ExprValue.Bool(false), "arr": ExprValue.Arr(arr), "obj": ExprValue.Obj(obj), "nested": ExprValue.Obj(nested)]
+}
+
+fun GenSmall(state: ^I64) -> String {
+	let choices: Slice[String] = ["1", "2", "3", "5", "7"]
+	choices[DiffPick(state, 5)]
+}
+
+fun GenNonZero(state: ^I64) -> String {
+	let choices: Slice[String] = ["1", "2", "3", "4", "5"]
+	choices[DiffPick(state, 5)]
+}
+
+fun GenInt(state: ^I64, depth: I64) -> String {
+	let base: Slice[String] = ["0", "1", "2", "7", "42", "-1", "a", "b", "obj.x", "len(s)", "len(arr)", "len(obj)", "len(nested.nums)"]
+	if depth <= 0 { return base[DiffPick(state, 13)] }
+	let k = DiffPick(state, 14)
+	if k < 4 { return base[DiffPick(state, 13)] }
+	if k == 4 {
+		return "(" + GenInt(state, depth - 1) + " + " + GenInt(state, depth - 1) + ")"
+	}
+	if k == 5 {
+		return "(" + GenInt(state, depth - 1) + " - " + GenInt(state, depth - 1) + ")"
+	}
+	if k == 6 {
+		return "(" + GenInt(state, depth - 1) + " * " + GenSmall(state) + ")"
+	}
+	if k == 7 {
+		return "(" + GenInt(state, depth - 1) + " / " + GenNonZero(state) + ")"
+	}
+	if k == 8 {
+		return "(" + GenInt(state, depth - 1) + " % " + GenNonZero(state) + ")"
+	}
+	if k == 9 { return "-(" + GenInt(state, depth - 1) + ")" }
+	if k == 10 { return "abs(" + GenInt(state, depth - 1) + ")" }
+	if k == 11 {
+		return "min(" + GenInt(state, depth - 1) + ", " + GenInt(state, depth - 1) + ")"
+	}
+	if k == 12 {
+		return "max(" + GenInt(state, depth - 1) + ", " + GenInt(state, depth - 1) + ")"
+	}
+	if k == 13 { return "int(" + GenInt(state, depth - 1) + ")" }
+	"len(nested.name)"
+}
+
+fun GenFloat(state: ^I64, depth: I64) -> String {
+	let base: Slice[String] = ["0.5", "1.25", "-2.5", "c", "float(a)", "float(b)", "abs(-1.5)"]
+	if depth <= 0 { return base[DiffPick(state, 7)] }
+	let k = DiffPick(state, 8)
+	if k < 3 { return base[DiffPick(state, 7)] }
+	if k == 3 {
+		return "(" + GenFloat(state, depth - 1) + " + " + GenFloat(state, depth - 1) + ")"
+	}
+	if k == 4 {
+		return "(" + GenFloat(state, depth - 1) + " - " + GenFloat(state, depth - 1) + ")"
+	}
+	if k == 5 {
+		return "(" + GenFloat(state, depth - 1) + " / " + GenNonZero(state) + ".0)"
+	}
+	if k == 6 { return "abs(" + GenFloat(state, depth - 1) + ")" }
+	if k == 7 {
+		return "min(" + GenFloat(state, depth - 1) + ", " + GenInt(state, depth - 1) + ")"
+	}
+	"max(" + GenFloat(state, depth - 1) + ", " + GenInt(state, depth - 1) + ")"
+}
+
+fun GenStr(state: ^I64, depth: I64) -> String {
+	let base: Slice[String] = ["\"hello\"", "\"Lin\"", "s", "t", "lower(s)", "upper(t)", "trim(\"  hi  \")", "str(12)"]
+	if depth <= 0 { return base[DiffPick(state, 8)] }
+	let k = DiffPick(state, 8)
+	if k < 3 { return base[DiffPick(state, 8)] }
+	if k == 3 {
+		return "(" + GenStr(state, depth - 1) + " + " + GenStr(state, depth - 1) + ")"
+	}
+	if k == 4 { return "lower(" + GenStr(state, depth - 1) + ")" }
+	if k == 5 { return "upper(" + GenStr(state, depth - 1) + ")" }
+	if k == 6 { return "trim(" + GenStr(state, depth - 1) + ")" }
+	if k == 7 { return "str(" + GenInt(state, depth - 1) + ")" }
+	"\"hello\"[" + DiffPick(state, 5).ToString() + "]"
+}
+
+fun GenBool(state: ^I64, depth: I64) -> String {
+	let base: Slice[String] = ["true", "false", "flag", "off", "startsWith(s, \"He\")", "endsWith(t, \"ld\")", "contains(s, \"ell\")", "contains(arr, 2)"]
+	if depth <= 0 { return base[DiffPick(state, 8)] }
+	let k = DiffPick(state, 11)
+	if k < 3 { return base[DiffPick(state, 8)] }
+	if k == 3 {
+		return "(" + GenInt(state, depth - 1) + " < " + GenInt(state, depth - 1) + ")"
+	}
+	if k == 4 {
+		return "(" + GenInt(state, depth - 1) + " >= " + GenInt(state, depth - 1) + ")"
+	}
+	if k == 5 {
+		return "(" + GenInt(state, depth - 1) + " == " + GenInt(state, depth - 1) + ")"
+	}
+	if k == 6 {
+		return "(" + GenStr(state, depth - 1) + " == " + GenStr(state, depth - 1) + ")"
+	}
+	if k == 7 { return "(" + GenInt(state, depth - 1) + " in arr)" }
+	if k == 8 { return "!" + GenBool(state, depth - 1) }
+	if k == 9 {
+		return "(" + GenBool(state, depth - 1) + " && " + GenBool(state, depth - 1) + ")"
+	}
+	if k == 10 {
+		return "(" + GenBool(state, depth - 1) + " || " + GenBool(state, depth - 1) + ")"
+	}
+	"(" + GenBool(state, depth - 1) + " ? " + GenInt(state, depth - 1) + " : " + GenInt(state, depth - 1) + ")"
+}
+
+fun GenAny(state: ^I64, depth: I64) -> String {
+	let k = DiffPick(state, 4)
+	if k == 0 { return GenInt(state, depth) }
+	if k == 1 { return GenFloat(state, depth) }
+	if k == 2 { return GenStr(state, depth) }
+	GenBool(state, depth)
+}
+
+fun DiffCompareCase(t: ^testing.Test, src: String, env: Env, label: String) -> Bool {
+	let limits = ExprLimits.Default()
+	let ast = match Parse(src, limits) {
+		.Ok(a) => a
+		.Err(e) => {
+			t.Fail(label + ": parse failed for `" + src + "`: " + e.ToString())
+			return false
+		}
+	}
+	let prog = match CompileAst(ast, limits) {
+		.Ok(p) => p
+		.Err(e) => {
+			t.Fail(label + ": compile failed for `" + src + "`: " + e.ToString())
+			return false
+		}
+	}
+	let vm = prog.Eval(env)
+	let tw = TreeWalk(ast, ast.root, env)
+	match vm {
+		.Ok(v) => match tw {
+			.Ok(w) => {
+				if !ValuesEqual(v, w) {
+					t.Fail(label + ": value mismatch for `" + src + "`: vm=" + v.ToString() + " tw=" + w.ToString())
+					return false
+				}
+				true
+			}
+			.Err(e) => {
+				t.Fail(label + ": vm Ok but tree-walk Err for `" + src + "`: " + e.ToString())
+				false
+			}
+		}
+		.Err(e) => match tw {
+			.Err(e2) => {
+				if e.kind != e2.kind {
+					t.Fail(label + ": error kind mismatch for `" + src + "`: vm=" + e.ToString() + " tw=" + e2.ToString())
+					return false
+				}
+				false
+			}
+			.Ok(v) => {
+				t.Fail(label + ": vm Err but tree-walk Ok(" + v.ToString() + ") for `" + src + "`: " + e.ToString())
+				false
+			}
+		}
+	}
+}
+
+@Test
+fun TestDifferential300RandomExpressions(t: ^testing.Test) {
+	let env = DiffEnv()
+	let state = box (20261223 as I64)
+	var matched = 0
+	var okCount = 0
+	var errCount = 0
+	var i = 0
+	for i < 300 {
+		let src = GenAny(state, 3)
+		let labels = "case " + i.ToString() + " `" + src + "`"
+		let wasOk = DiffCompareCase(t, src, env, labels)
+		if wasOk {
+			okCount += 1
+		} else {
+			errCount += 1
+		}
+		matched += 1
+		i += 1
+	}
+	t.Log("differential matched=" + matched.ToString() + " ok=" + okCount.ToString() + " err=" + errCount.ToString())
+	t.Equal(matched, 300)
+	t.Assert(okCount >= 250, "random generator should mostly produce valid values, got ok=" + okCount.ToString())
+}
+
+@Test
+fun TestDifferentialErrorParity(t: ^testing.Test) {
+	let env = DiffEnv()
+	let cases: Slice[String] = ["1 / 0", "1 % 0", "(-9223372036854775807 - 1) / -1", "(-9223372036854775807 - 1) * -1", "(-9223372036854775807 - 1) - 1", "9223372036854775807 + 1", "-(-9223372036854775807 - 1)", "abs(-9223372036854775807 - 1)", "1.0 / 0.0", "1e308 * 10.0", "missingVar", "missingVar + 1", "true ? missingVar : 1", "false ? 1 : missingVar", "false && (1 / 0 == 0)", "true || (1 / 0 == 0)", "false ? 1 / 0 : 9", "1 + \"a\"", "1 < \"a\"", "1 in 2", "len(1)", "min(\"a\", \"b\")", "[1][9]", "\"abc\"[9]", "{a: 1}.b", "!1", "true && 1", "1 && true", "false || 1", "int(\"abc\")", "unknownFn(1)"]
+	var i = 0
+	for i < cases.Len() {
+		_ = DiffCompareCase(t, cases[i], env, "errparity " + i.ToString())
+		i += 1
+	}
+}

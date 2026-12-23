@@ -1,0 +1,359 @@
+//! Bounded lexer turning expression source text into `Token` values.
+
+import core.math
+import std.strings
+
+/// Lexical token classification.
+enum TokenKind {
+	IntLit
+	FloatLit
+	StrLit
+	Ident
+	True
+	False
+	Null
+	In
+	Plus
+	Minus
+	Star
+	Slash
+	Percent
+	LParen
+	RParen
+	LBracket
+	RBracket
+	LBrace
+	RBrace
+	Comma
+	Dot
+	Question
+	Colon
+	EqEq
+	NotEq
+	Lt
+	LtEq
+	Gt
+	GtEq
+	AndAnd
+	OrOr
+	Bang
+	Eof
+}
+
+/// One lexer token with source offset and decoded literal payload.
+struct Token {
+	kind: TokenKind
+	pos: I64 = 0
+	intVal: I64 = 0
+	floatVal: F64 = 0.0
+	strVal: String = ""
+}
+
+fun TokenAt(kind: TokenKind, pos: I64) -> Token {
+	Token{ kind: kind; pos: pos }
+}
+
+fun IsDigit(b: U8) -> Bool {
+	b >= b'0' && b <= b'9'
+}
+
+fun IsIdentStart(b: U8) -> Bool {
+	b >= b'a' && b <= b'z' || b >= b'A' && b <= b'Z' || b == b'_'
+}
+
+fun IsIdentContinue(b: U8) -> Bool {
+	IsIdentStart(b) || IsDigit(b)
+}
+
+fun HexVal(b: U8) -> I64 {
+	if b >= b'0' && b <= b'9' { return (b - b'0') as I64 }
+	if b >= b'a' && b <= b'f' { return 10 + (b - b'a') as I64 }
+	if b >= b'A' && b <= b'F' { return 10 + (b - b'A') as I64 }
+	-1
+}
+
+fun PushToken(tokens: List[Token], tok: Token, limits: ExprLimits) -> Unit ! ExprError {
+	if tokens.Len() >= limits.maxTokens {
+		return .Err(ExprError.At(.LimitExceeded, "token budget exceeded", tok.pos))
+	}
+	tokens.Push(tok)
+	.Ok(.())
+}
+
+fun AppendStringChar(sb: StringBuilder, s: String, limits: ExprLimits, pos: I64) -> Unit ! ExprError {
+	if sb.Len() + s.Len() > limits.maxStringBytes {
+		return .Err(ExprError.At(.LimitExceeded, "string literal exceeds maxStringBytes", pos))
+	}
+	sb.Append(s)
+	.Ok(.())
+}
+
+fun ReadHex4(src: String, start: I64) -> I64 {
+	if start + 4 > src.Len() { return -1 }
+	var acc: I64 = 0
+	var i = 0
+	for i < 4 {
+		let hv = HexVal(src.ByteAt(start + i))
+		if hv < 0 { return -1 }
+		acc = acc * 16 + hv
+		i += 1
+	}
+	acc
+}
+
+fun ReadEscape(src: String, var pos: I64, sb: StringBuilder, limits: ExprLimits) -> Unit ! ExprError {
+	let start = pos
+	let b = src.ByteAt(pos)
+	pos = pos + 1
+	if b == b'"' {
+		try AppendStringChar(sb, "\"", limits, start)
+	} else if b == b'\'' {
+		try AppendStringChar(sb, "'", limits, start)
+	} else if b == b'\\' {
+		try AppendStringChar(sb, "\\", limits, start)
+	} else if b == b'/' {
+		try AppendStringChar(sb, "/", limits, start)
+	} else if b == b'n' {
+		try AppendStringChar(sb, "\n", limits, start)
+	} else if b == b'r' {
+		try AppendStringChar(sb, "\r", limits, start)
+	} else if b == b't' {
+		try AppendStringChar(sb, "\t", limits, start)
+	} else if b == b'b' {
+		try AppendStringChar(sb, "\x08", limits, start)
+	} else if b == b'f' {
+		try AppendStringChar(sb, "\x0C", limits, start)
+	} else if b == b'0' {
+		try AppendStringChar(sb, "\0", limits, start)
+	} else if b == b'u' {
+		let cp1 = ReadHex4(src, pos)
+		if cp1 < 0 { return .Err(ExprError.At(.Syntax, "invalid \\u escape", start)) }
+		pos = pos + 4
+		var cp = cp1
+		if cp1 >= 0xD800 && cp1 <= 0xDBFF {
+			if pos + 6 > src.Len() || src.ByteAt(pos) != b'\\' || src.ByteAt(pos + 1) != b'u' {
+				return .Err(ExprError.At(.Syntax, "unpaired high surrogate escape", start))
+			}
+			let cp2 = ReadHex4(src, pos + 2)
+			if cp2 < 0xDC00 || cp2 > 0xDFFF {
+				return .Err(ExprError.At(.Syntax, "invalid low surrogate escape", start))
+			}
+			pos = pos + 6
+			cp = 0x10000 + (cp1 - 0xD800) * 0x400 + (cp2 - 0xDC00)
+		} else if cp1 >= 0xDC00 && cp1 <= 0xDFFF {
+			return .Err(ExprError.At(.Syntax, "unpaired low surrogate escape", start))
+		}
+		let ch = match Char.FromCode(cp as U32) {
+			.Some(c) => c
+			.None => return .Err(ExprError.At(.Syntax, "invalid unicode escape", start))
+		}
+		try AppendStringChar(sb, ch.ToString(), limits, start)
+	} else {
+		return .Err(ExprError.At(.Syntax, "unknown escape sequence", start))
+	}
+	.Ok(.())
+}
+
+fun ReadString(src: String, var pos: I64, limits: ExprLimits) -> Token ! ExprError {
+	let start = pos
+	let quote = src.ByteAt(pos)
+	pos = pos + 1
+	let sb = StringBuilder.WithCapacity(16)
+	var closed = false
+	for pos < src.Len() {
+		let b = src.ByteAt(pos)
+		if b == quote {
+			pos = pos + 1
+			closed = true
+			break
+		}
+		if b == b'\\' {
+			pos = pos + 1
+			if pos >= src.Len() {
+				return .Err(ExprError.At(.Syntax, "unterminated escape", start))
+			}
+			try ReadEscape(src, var pos, sb, limits)
+		} else if b < 0x20u8 {
+			return .Err(ExprError.At(.Syntax, "control character in string literal", pos))
+		} else {
+			if sb.Len() + 1 > limits.maxStringBytes {
+				return .Err(ExprError.At(.LimitExceeded, "string literal exceeds maxStringBytes", start))
+			}
+			sb.AppendByte(b)
+			pos = pos + 1
+		}
+	}
+	if !closed {
+		return .Err(ExprError.At(.Syntax, "unterminated string literal", start))
+	}
+	.Ok(Token{ kind: .StrLit; pos: start; strVal: sb.Build() })
+}
+
+fun ReadNumber(src: String, var pos: I64) -> Token ! ExprError {
+	let start = pos
+	for pos < src.Len() && IsDigit(src.ByteAt(pos)) {
+		pos = pos + 1
+	}
+	var isFloat = false
+	if pos + 1 < src.Len() && src.ByteAt(pos) == b'.' && IsDigit(src.ByteAt(pos + 1)) {
+		isFloat = true
+		pos = pos + 1
+		for pos < src.Len() && IsDigit(src.ByteAt(pos)) {
+			pos = pos + 1
+		}
+	}
+	if pos < src.Len() && (src.ByteAt(pos) == b'e' || src.ByteAt(pos) == b'E') {
+		var ep = pos + 1
+		if ep < src.Len() && (src.ByteAt(ep) == b'+' || src.ByteAt(ep) == b'-') {
+			ep += 1
+		}
+		let digitsStart = ep
+		for ep < src.Len() && IsDigit(src.ByteAt(ep)) {
+			ep += 1
+		}
+		if ep > digitsStart {
+			isFloat = true
+			pos = ep
+		}
+	}
+	let text = src.Slice(start, pos)
+	if !isFloat {
+		let v = match I64.Parse(text) {
+			.Some(n) => n
+			.None => return .Err(ExprError.At(.Syntax, "integer literal out of range", start))
+		}
+		return .Ok(Token{ kind: .IntLit; pos: start; intVal: v })
+	}
+	let fv = match F64.Parse(text) {
+		.Some(f) => f
+		.None => return .Err(ExprError.At(.Syntax, "invalid float literal", start))
+	}
+	if !math.IsFinite(fv) {
+		return .Err(ExprError.At(.Syntax, "non-finite float literal", start))
+	}
+	.Ok(Token{ kind: .FloatLit; pos: start; floatVal: fv })
+}
+
+fun ReadIdent(src: String, var pos: I64) -> Token {
+	let start = pos
+	for pos < src.Len() && IsIdentContinue(src.ByteAt(pos)) {
+		pos = pos + 1
+	}
+	let text = src.Slice(start, pos)
+	if text == "true" { return Token{ kind: .True; pos: start } }
+	if text == "false" { return Token{ kind: .False; pos: start } }
+	if text == "null" { return Token{ kind: .Null; pos: start } }
+	if text == "in" { return Token{ kind: .In; pos: start } }
+	Token{ kind: .Ident; pos: start; strVal: text }
+}
+
+/// Tokenizes `src` under `limits`. Source size and token budgets fail with `.LimitExceeded`.
+fun Tokenize(src: String, limits: ExprLimits) -> List[Token] ! ExprError {
+	try limits.Validate()
+	if src.Len() > limits.maxExprBytes {
+		return .Err(ExprError.At(.LimitExceeded, "expression exceeds maxExprBytes", 0))
+	}
+	let tokens = List[Token].WithCapacity(16)
+	var pos: I64 = 0
+	for pos < src.Len() {
+		let b = src.ByteAt(pos)
+		if b == b' ' || b == b'\t' || b == b'\r' || b == b'\n' || b == b'\x0b' || b == b'\x0c' {
+			pos += 1
+			continue
+		}
+		let start = pos
+		if IsDigit(b) {
+			let tok = try ReadNumber(src, var pos)
+			try PushToken(tokens, tok, limits)
+			continue
+		}
+		if IsIdentStart(b) {
+			let tok = ReadIdent(src, var pos)
+			try PushToken(tokens, tok, limits)
+			continue
+		}
+		if b == b'"' || b == b'\'' {
+			let tok = try ReadString(src, var pos, limits)
+			try PushToken(tokens, tok, limits)
+			continue
+		}
+		pos += 1
+		if b == b'+' {
+			try PushToken(tokens, TokenAt(.Plus, start), limits)
+		} else if b == b'-' {
+			try PushToken(tokens, TokenAt(.Minus, start), limits)
+		} else if b == b'*' {
+			try PushToken(tokens, TokenAt(.Star, start), limits)
+		} else if b == b'/' {
+			try PushToken(tokens, TokenAt(.Slash, start), limits)
+		} else if b == b'%' {
+			try PushToken(tokens, TokenAt(.Percent, start), limits)
+		} else if b == b'(' {
+			try PushToken(tokens, TokenAt(.LParen, start), limits)
+		} else if b == b')' {
+			try PushToken(tokens, TokenAt(.RParen, start), limits)
+		} else if b == b'[' {
+			try PushToken(tokens, TokenAt(.LBracket, start), limits)
+		} else if b == b']' {
+			try PushToken(tokens, TokenAt(.RBracket, start), limits)
+		} else if b == b'{' {
+			try PushToken(tokens, TokenAt(.LBrace, start), limits)
+		} else if b == b'}' {
+			try PushToken(tokens, TokenAt(.RBrace, start), limits)
+		} else if b == b',' {
+			try PushToken(tokens, TokenAt(.Comma, start), limits)
+		} else if b == b'.' {
+			try PushToken(tokens, TokenAt(.Dot, start), limits)
+		} else if b == b'?' {
+			try PushToken(tokens, TokenAt(.Question, start), limits)
+		} else if b == b':' {
+			try PushToken(tokens, TokenAt(.Colon, start), limits)
+		} else if b == b'!' {
+			if pos < src.Len() && src.ByteAt(pos) == b'=' {
+				pos += 1
+				try PushToken(tokens, TokenAt(.NotEq, start), limits)
+			} else {
+				try PushToken(tokens, TokenAt(.Bang, start), limits)
+			}
+		} else if b == b'=' {
+			if pos < src.Len() && src.ByteAt(pos) == b'=' {
+				pos += 1
+				try PushToken(tokens, TokenAt(.EqEq, start), limits)
+			} else {
+				return .Err(ExprError.At(.Syntax, "unexpected '=' (assignment is not supported)", start))
+			}
+		} else if b == b'<' {
+			if pos < src.Len() && src.ByteAt(pos) == b'=' {
+				pos += 1
+				try PushToken(tokens, TokenAt(.LtEq, start), limits)
+			} else {
+				try PushToken(tokens, TokenAt(.Lt, start), limits)
+			}
+		} else if b == b'>' {
+			if pos < src.Len() && src.ByteAt(pos) == b'=' {
+				pos += 1
+				try PushToken(tokens, TokenAt(.GtEq, start), limits)
+			} else {
+				try PushToken(tokens, TokenAt(.Gt, start), limits)
+			}
+		} else if b == b'&' {
+			if pos < src.Len() && src.ByteAt(pos) == b'&' {
+				pos += 1
+				try PushToken(tokens, TokenAt(.AndAnd, start), limits)
+			} else {
+				return .Err(ExprError.At(.Syntax, "unexpected '&' (did you mean '&&'?)", start))
+			}
+		} else if b == b'|' {
+			if pos < src.Len() && src.ByteAt(pos) == b'|' {
+				pos += 1
+				try PushToken(tokens, TokenAt(.OrOr, start), limits)
+			} else {
+				return .Err(ExprError.At(.Syntax, "unexpected '|' (did you mean '||'?)", start))
+			}
+		} else {
+			return .Err(ExprError.At(.Syntax, "unexpected character", start))
+		}
+	}
+	tokens.Push(TokenAt(.Eof, src.Len()))
+	.Ok(tokens)
+}

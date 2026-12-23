@@ -1,0 +1,345 @@
+//! Pratt precedence parser producing a Flat Arena AST (`Ast`).
+
+const PREC_TERNARY: I64 = 1
+const PREC_UNARY: I64 = 8
+
+struct Parser {
+	tokens: List[Token]
+	pos: I64
+	ast: Ast
+	limits: ExprLimits
+}
+
+fun InfixPrecedence(kind: TokenKind) -> I64 {
+	match kind {
+		.OrOr => 2
+		.AndAnd => 3
+		.EqEq => 4
+		.NotEq => 4
+		.Lt => 5
+		.LtEq => 5
+		.Gt => 5
+		.GtEq => 5
+		.In => 5
+		.Plus => 6
+		.Minus => 6
+		.Star => 7
+		.Slash => 7
+		.Percent => 7
+		_ => 0
+	}
+}
+
+fun InfixAstOp(kind: TokenKind) -> AstOp {
+	match kind {
+		.OrOr => .Or
+		.AndAnd => .And
+		.EqEq => .Eq
+		.NotEq => .Ne
+		.Lt => .Lt
+		.LtEq => .Le
+		.Gt => .Gt
+		.GtEq => .Ge
+		.In => .In
+		.Plus => .Add
+		.Minus => .Sub
+		.Star => .Mul
+		.Slash => .Div
+		.Percent => .Mod
+		_ => .Add
+	}
+}
+
+fun CheckAstDepth(depth: I32, limits: ExprLimits, pos: I64) -> Unit ! ExprError {
+	if depth as I64 > limits.maxAstDepth {
+		return .Err(ExprError.At(.LimitExceeded, "AST depth exceeds maxAstDepth", pos))
+	}
+	.Ok(.())
+}
+
+def Parser {
+	fun Peek(self) -> Token {
+		self.tokens[self.pos]
+	}
+
+	fun PeekKind(self) -> TokenKind {
+		self.tokens[self.pos].kind
+	}
+
+	fun Advance(var self) -> Token {
+		let t = self.tokens[self.pos]
+		if t.kind != .Eof {
+			self.pos += 1
+		}
+		t
+	}
+
+	fun Expect(var self, kind: TokenKind, what: String) -> Token ! ExprError {
+		let t = self.Peek()
+		if t.kind != kind {
+			return .Err(ExprError.At(.Syntax, "expected " + what, t.pos))
+		}
+		self.pos += 1
+		.Ok(t)
+	}
+
+	fun ParseExpr(var self, minPrec: I64, recDepth: I64) -> NodeId ! ExprError {
+		if recDepth > self.limits.maxAstDepth {
+			return .Err(ExprError.At(.LimitExceeded, "parser nesting exceeds maxAstDepth", self.Peek().pos))
+		}
+		var left = try self.ParseUnary(recDepth)
+		for true {
+			let tok = self.Peek()
+			if tok.kind == .Question {
+				if minPrec > PREC_TERNARY { break }
+				self.pos += 1
+				let thenNode = try self.ParseExpr(0, recDepth + 1)
+				_ = try self.Expect(.Colon, "':' in ternary expression")
+				let elseNode = try self.ParseExpr(0, recDepth + 1)
+				let d = Depth3(self.ast.DepthOf(left), self.ast.DepthOf(thenNode), self.ast.DepthOf(elseNode))
+				try CheckAstDepth(d, self.limits, tok.pos)
+				left = self.ast.Add(AstNode{
+					kind: .Ternary
+					a: left
+					b: thenNode
+					c: elseNode
+					depth: d
+				})
+				continue
+			}
+			let prec = InfixPrecedence(tok.kind)
+			if prec == 0 || prec < minPrec { break }
+			self.pos += 1
+			let right = try self.ParseExpr(prec + 1, recDepth + 1)
+			let d = Depth2(self.ast.DepthOf(left), self.ast.DepthOf(right))
+			try CheckAstDepth(d, self.limits, tok.pos)
+			left = self.ast.Add(AstNode{
+				kind: .Binary
+				op: InfixAstOp(tok.kind)
+				a: left
+				b: right
+				depth: d
+			})
+		}
+		.Ok(left)
+	}
+
+	fun ParseUnary(var self, recDepth: I64) -> NodeId ! ExprError {
+		let tok = self.Peek()
+		if tok.kind == .Minus || tok.kind == .Bang {
+			self.pos += 1
+			let operand = try self.ParseExpr(PREC_UNARY, recDepth + 1)
+			let d = self.ast.DepthOf(operand) + 1
+			try CheckAstDepth(d, self.limits, tok.pos)
+			let op = if tok.kind == .Minus { AstOp.Neg } else { AstOp.Not }
+			return .Ok(self.ast.Add(AstNode{
+				kind: .Unary
+				op: op
+				a: operand
+				depth: d
+			}))
+		}
+		self.ParsePostfix(recDepth)
+	}
+
+	fun ParsePostfix(var self, recDepth: I64) -> NodeId ! ExprError {
+		var node = try self.ParsePrimary(recDepth)
+		for true {
+			let tok = self.Peek()
+			if tok.kind == .Dot {
+				self.pos += 1
+				let nameTok = try self.Expect(.Ident, "member name after '.'")
+				let d = self.ast.DepthOf(node) + 1
+				try CheckAstDepth(d, self.limits, tok.pos)
+				node = self.ast.Add(AstNode{
+					kind: .Member
+					a: node
+					depth: d
+					strVal: nameTok.strVal
+				})
+			} else if tok.kind == .LBracket {
+				self.pos += 1
+				let idxNode = try self.ParseExpr(0, recDepth + 1)
+				_ = try self.Expect(.RBracket, "']' after index expression")
+				let d = Depth2(self.ast.DepthOf(node), self.ast.DepthOf(idxNode))
+				try CheckAstDepth(d, self.limits, tok.pos)
+				node = self.ast.Add(AstNode{
+					kind: .Index
+					a: node
+					b: idxNode
+					depth: d
+				})
+			} else {
+				break
+			}
+		}
+		.Ok(node)
+	}
+
+	fun ParseCall(var self, name: String, tokPos: I64, recDepth: I64) -> NodeId ! ExprError {
+		self.pos += 1
+		let args = List[NodeId].WithCapacity(4)
+		if self.PeekKind() != .RParen {
+			for true {
+				let arg = try self.ParseExpr(0, recDepth + 1)
+				args.Push(arg)
+				if self.PeekKind() == .Comma {
+					self.pos += 1
+					continue
+				}
+				break
+			}
+		}
+		_ = try self.Expect(.RParen, "')' after arguments")
+		var d: I32 = 1
+		var i = 0
+		for i < args.Len() {
+			let cd = self.ast.DepthOf(args[i]) + 1
+			if cd > d {
+				d = cd
+			}
+			i += 1
+		}
+		try CheckAstDepth(d, self.limits, tokPos)
+		.Ok(self.ast.Add(AstNode{
+			kind: .Call
+			depth: d
+			strVal: name
+			children: args
+		}))
+	}
+
+	fun ParseArray(var self, tokPos: I64, recDepth: I64) -> NodeId ! ExprError {
+		self.pos += 1
+		let items = List[NodeId].WithCapacity(4)
+		if self.PeekKind() != .RBracket {
+			for true {
+				let item = try self.ParseExpr(0, recDepth + 1)
+				items.Push(item)
+				if self.PeekKind() == .Comma {
+					self.pos += 1
+					if self.PeekKind() == .RBracket { break }
+					continue
+				}
+				break
+			}
+		}
+		_ = try self.Expect(.RBracket, "']' after array literal")
+		var d: I32 = 1
+		var i = 0
+		for i < items.Len() {
+			let cd = self.ast.DepthOf(items[i]) + 1
+			if cd > d {
+				d = cd
+			}
+			i += 1
+		}
+		try CheckAstDepth(d, self.limits, tokPos)
+		.Ok(self.ast.Add(AstNode{ kind: .ArrayLit; depth: d; children: items }))
+	}
+
+	fun ParseObject(var self, tokPos: I64, recDepth: I64) -> NodeId ! ExprError {
+		self.pos += 1
+		let pairs = List[NodeId].WithCapacity(4)
+		if self.PeekKind() != .RBrace {
+			for true {
+				let keyTok = self.Peek()
+				var key = ""
+				if keyTok.kind == .StrLit {
+					key = keyTok.strVal
+					self.pos += 1
+				} else if keyTok.kind == .Ident {
+					key = keyTok.strVal
+					self.pos += 1
+				} else {
+					return .Err(ExprError.At(.Syntax, "expected string or identifier object key", keyTok.pos))
+				}
+				_ = try self.Expect(.Colon, "':' after object key")
+				let keyNode = self.ast.Add(AstNode{ kind: .StrLit; depth: 1; strVal: key })
+				let valNode = try self.ParseExpr(0, recDepth + 1)
+				pairs.Push(keyNode)
+				pairs.Push(valNode)
+				if self.PeekKind() == .Comma {
+					self.pos += 1
+					if self.PeekKind() == .RBrace { break }
+					continue
+				}
+				break
+			}
+		}
+		_ = try self.Expect(.RBrace, "'}' after object literal")
+		var d: I32 = 1
+		var i = 0
+		for i < pairs.Len() {
+			let cd = self.ast.DepthOf(pairs[i]) + 1
+			if cd > d {
+				d = cd
+			}
+			i += 1
+		}
+		try CheckAstDepth(d, self.limits, tokPos)
+		.Ok(self.ast.Add(AstNode{ kind: .ObjectLit; depth: d; children: pairs }))
+	}
+
+	fun ParsePrimary(var self, recDepth: I64) -> NodeId ! ExprError {
+		let tok = self.Peek()
+		if tok.kind == .IntLit {
+			self.pos += 1
+			return .Ok(self.ast.Add(AstNode{ kind: .IntLit; depth: 1; intVal: tok.intVal }))
+		}
+		if tok.kind == .FloatLit {
+			self.pos += 1
+			return .Ok(self.ast.Add(AstNode{ kind: .FloatLit; depth: 1; floatVal: tok.floatVal }))
+		}
+		if tok.kind == .StrLit {
+			self.pos += 1
+			return .Ok(self.ast.Add(AstNode{ kind: .StrLit; depth: 1; strVal: tok.strVal }))
+		}
+		if tok.kind == .True || tok.kind == .False {
+			self.pos += 1
+			return .Ok(self.ast.Add(AstNode{ kind: .BoolLit; depth: 1; boolVal: tok.kind == .True }))
+		}
+		if tok.kind == .Null {
+			self.pos += 1
+			return .Ok(self.ast.Add(AstNode{ kind: .NullLit; depth: 1 }))
+		}
+		if tok.kind == .Ident {
+			self.pos += 1
+			if self.PeekKind() == .LParen {
+				return self.ParseCall(tok.strVal, tok.pos, recDepth)
+			}
+			return .Ok(self.ast.Add(AstNode{ kind: .Var; depth: 1; strVal: tok.strVal }))
+		}
+		if tok.kind == .LParen {
+			self.pos += 1
+			let inner = try self.ParseExpr(0, recDepth + 1)
+			_ = try self.Expect(.RParen, "')' after parenthesized expression")
+			return .Ok(inner)
+		}
+		if tok.kind == .LBracket { return self.ParseArray(tok.pos, recDepth) }
+		if tok.kind == .LBrace { return self.ParseObject(tok.pos, recDepth) }
+		if tok.kind == .Eof {
+			return .Err(ExprError.At(.Syntax, "unexpected end of expression", tok.pos))
+		}
+		.Err(ExprError.At(.Syntax, "unexpected token in expression", tok.pos))
+	}
+}
+
+/// Parses `src` into a flat-arena AST under `limits`.
+fun Parse(src: String, limits: ExprLimits) -> Ast ! ExprError {
+	let tokens = try Tokenize(src, limits)
+	var p = Parser{
+		tokens: tokens
+		pos: 0
+		ast: Ast.New()
+		limits: limits
+	}
+	let root = try p.ParseExpr(0, 0)
+	let tail = p.Peek()
+	if tail.kind != .Eof {
+		return .Err(ExprError.At(.Syntax, "unexpected trailing token", tail.pos))
+	}
+	var ast = p.ast
+	ast.root = root
+	.Ok(ast)
+}

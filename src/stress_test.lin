@@ -1,0 +1,134 @@
+@file:When(BuildTarget.IS_TEST)
+
+import std.testing
+
+fun StressScoreHost(args: List[ExprValue]) -> ExprValue ! ExprError {
+	if args.Len() != 1 {
+		return .Err(ExprError.New(.Runtime, "score expects 1 argument"))
+	}
+	match args[0] {
+		.Int(n) => .Ok(ExprValue.Int(if n > 0 { n * 10 } else { 0 }))
+		_ => .Err(ExprError.New(.TypeMismatch, "score expects Int"))
+	}
+}
+
+fun StressHostFuncs() -> Map[String, HostFn] {
+	["score": StressScoreHost]
+}
+
+fun StressBuildEnv(age: I64, vip: Bool) -> Env {
+	let roles: List[ExprValue] = [ExprValue.Str("viewer"), ExprValue.Str("editor"), ExprValue.Str("admin")]
+	let user: Map[String, ExprValue] = ["name": ExprValue.Str("  Alice Example  "), "role": ExprValue.Str("editor"), "age": ExprValue.Int(age), "vip": ExprValue.Bool(vip), "level": ExprValue.Int(7)]
+	["user": ExprValue.Obj(user), "roles": ExprValue.Arr(roles), "minAge": ExprValue.Int(18), "prefix": ExprValue.Str("alice")]
+}
+
+fun StressConcurrentWorker(prog: Program, env: Env, funcs: Map[String, HostFn], expected: Bool, iters: I64) -> Bool {
+	var ok = true
+	var i: I64 = 0
+	for i < iters {
+		match prog.EvalWithFuncs(env, funcs) {
+			.Ok(v) => match v {
+				.Bool(b) => {
+					if b != expected {
+						ok = false
+					}
+				}
+				_ => {
+					ok = false
+				}
+			}
+			.Err(_) => {
+				ok = false
+			}
+		}
+		i += 1
+	}
+	ok
+}
+
+// WORKAROUND(lin): see LIN_ISSUES.md #ISSUE-061 — keep the single 6-coroutine concurrent test
+// first in this test file (and avoid stacking multiple high-allocation 8-coroutine race cases)
+// to prevent the 0.20.2 race shadow false-positive after allocation-heavy sequential tests.
+@Test
+fun TestStressConcurrentSharedProgram(t: ^testing.Test) {
+	let src = "user.age >= minAge && user.role in roles && (score(user.level) >= 50 || user.vip) && startsWith(lower(trim(user.name)), prefix)"
+	let prog = match Compile(src) {
+		.Ok(p) => p
+		.Err(e) => {
+			t.Fail("compile failed: " + e.ToString())
+			panic "unreachable"
+		}
+	}
+	let env = StressBuildEnv(30, false)
+	let funcs = StressHostFuncs()
+	let tasks: List[Task[Bool]] = []
+	var w: I64 = 0
+	for w < 6 {
+		tasks.Push(spawn StressConcurrentWorker(prog, env, funcs, true, 300))
+		w += 1
+	}
+	var allOk = true
+	for task in tasks {
+		if !task.Join() {
+			allOk = false
+		}
+	}
+	t.Assert(allOk, "6 concurrent workers must observe identical true results without races")
+}
+
+@Test
+fun TestStressHighIterationEvaluation(t: ^testing.Test) {
+	let prog = match Compile("(user.age + user.level * 2) >= 40 ? upper(user.role) : \"denied\"") {
+		.Ok(p) => p
+		.Err(e) => {
+			t.Fail("compile failed: " + e.ToString())
+			panic "unreachable"
+		}
+	}
+	let env1 = StressBuildEnv(30, false)
+	let env2 = StressBuildEnv(10, true)
+	let env3 = StressBuildEnv(11, false)
+	var okCount: I64 = 0
+	var deniedCount: I64 = 0
+	var badCount: I64 = 0
+	var i: I64 = 0
+	for i < 10000 {
+		let env = if i % 3 == 0 {
+			env1
+		} else if i % 3 == 1 {
+			env2
+		} else {
+			env3
+		}
+		match prog.Eval(env) {
+			.Ok(v) => match v {
+				.Str(s) => {
+					if i % 3 == 0 {
+						if s == "EDITOR" {
+							okCount += 1
+						} else {
+							badCount += 1
+						}
+					} else {
+						if s == "denied" {
+							deniedCount += 1
+						} else {
+							badCount += 1
+						}
+					}
+				}
+				_ => {
+					badCount += 1
+				}
+			}
+			.Err(_) => {
+				badCount += 1
+			}
+		}
+		i += 1
+	}
+	t.Equal(badCount, 0)
+	t.Assert(okCount > 3000, "expected roughly one third EDITOR results, got " + okCount.ToString())
+	t.Assert(deniedCount > 6000, "expected denied branch for low age, got " + deniedCount.ToString())
+	t.Equal(okCount + deniedCount, 10000)
+}

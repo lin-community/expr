@@ -1,0 +1,110 @@
+@file:When(BuildTarget.IS_TEST)
+
+import std.testing
+
+const BENCH_RULES: Slice[String] = ["user.age >= 18 && user.active", "user.role in roles && (user.vip || score(user.level) >= 50)", "startsWith(lower(trim(user.name)), prefix) && len(user.tags) > 0 ? 1 : 0", "user.age + user.level * 2 >= 40 && !user.suspended && user.country in allowed ? \"allow\" : \"deny\""]
+
+fun BenchCompileSource(src: String) -> I64 {
+	match Compile(src) {
+		.Ok(p) => p.InstructionCount()
+		.Err(_) => -1
+	}
+}
+
+@Bench
+fun BenchCompileRule(b: ^testing.Bench) {
+	let counter: List[I64] = [0]
+	b.SetBytes(BENCH_RULES[1].Len())
+	b.Iter(() => {
+		let idx = counter[0] % BENCH_RULES.Len()
+		b.Keep(BenchCompileSource(BENCH_RULES[idx]))
+		counter.Set(0, counter[0] + 1)
+	})
+	b.Keep(counter[0])
+}
+
+fun BenchHostScore(args: List[ExprValue]) -> ExprValue ! ExprError {
+	if args.Len() != 1 {
+		return .Err(ExprError.New(.Runtime, "score expects 1 argument"))
+	}
+	match args[0] {
+		.Int(n) => .Ok(ExprValue.Int(if n > 0 { n * 10 } else { 0 }))
+		_ => .Err(ExprError.New(.TypeMismatch, "score expects Int"))
+	}
+}
+
+fun BenchMakeEnv(age: I64, active: Bool, role: String, level: I64, vip: Bool) -> Env {
+	let tags: List[ExprValue] = [ExprValue.Str("a"), ExprValue.Str("b")]
+	let user: Map[String, ExprValue] = ["age": ExprValue.Int(age), "active": ExprValue.Bool(active), "role": ExprValue.Str(role), "level": ExprValue.Int(level), "vip": ExprValue.Bool(vip), "name": ExprValue.Str("  Alice Example  "), "suspended": ExprValue.Bool(false), "country": ExprValue.Str("CN"), "tags": ExprValue.Arr(tags)]
+	let roles: List[ExprValue] = [ExprValue.Str("viewer"), ExprValue.Str("editor"), ExprValue.Str("admin")]
+	let allowed: List[ExprValue] = [ExprValue.Str("CN"), ExprValue.Str("SG")]
+	["user": ExprValue.Obj(user), "roles": ExprValue.Arr(roles), "allowed": ExprValue.Arr(allowed), "prefix": ExprValue.Str("alice")]
+}
+
+fun BenchCompileOrPanic(src: String) -> Program {
+	match Compile(src) {
+		.Ok(p) => p
+		.Err(e) => panic ("bench rule failed to compile: " + e.ToString())
+	}
+}
+
+@Bench
+fun BenchEvalSimpleRule(b: ^testing.Bench) {
+	let prog = BenchCompileOrPanic("user.age >= 18 && user.active")
+	let envs: List[Env] = [BenchMakeEnv(30, true, "admin", 7, false), BenchMakeEnv(16, false, "viewer", 3, false), BenchMakeEnv(22, true, "editor", 5, true), BenchMakeEnv(40, true, "viewer", 2, false)]
+	let counter: List[I64] = [0]
+	b.Iter(() => {
+		let idx = counter[0] % envs.Len()
+		let v = match prog.Eval(envs[idx]) {
+			.Ok(x) => x
+			.Err(_) => ExprValue.Int(-1)
+		}
+		match v {
+			.Bool(flag) => b.Keep(if flag { 1 } else { 0 })
+			_ => b.Keep(-1)
+		}
+		counter.Set(0, counter[0] + 1)
+	})
+	b.Keep(counter[0])
+}
+
+@Bench
+fun BenchEvalComplexAclRule(b: ^testing.Bench) {
+	let src = "user.age + user.level * 2 >= 40 && !user.suspended && user.role in roles && (user.vip || user.level >= 5) && user.country in allowed && startsWith(lower(trim(user.name)), prefix) ? upper(user.role) : \"deny\""
+	let prog = BenchCompileOrPanic(src)
+	let envs: List[Env] = [BenchMakeEnv(30, true, "admin", 7, false), BenchMakeEnv(16, false, "viewer", 3, false), BenchMakeEnv(22, true, "editor", 5, true), BenchMakeEnv(40, true, "admin", 2, false)]
+	let counter: List[I64] = [0]
+	b.SetBytes(src.Len())
+	b.Iter(() => {
+		let idx = counter[0] % envs.Len()
+		match prog.Eval(envs[idx]) {
+			.Ok(v) => match v {
+				.Str(s) => b.Keep(s.Len())
+				_ => b.Keep(-1)
+			}
+			.Err(_) => b.Keep(-1)
+		}
+		counter.Set(0, counter[0] + 1)
+	})
+	b.Keep(counter[0])
+}
+
+@Bench
+fun BenchEvalWithHostFn(b: ^testing.Bench) {
+	let funcs: Map[String, HostFn] = ["score": BenchHostScore]
+	let prog = BenchCompileOrPanic("user.role in roles && (user.vip || score(user.level) >= 50)")
+	let envs: List[Env] = [BenchMakeEnv(30, true, "admin", 7, false), BenchMakeEnv(16, false, "viewer", 3, false), BenchMakeEnv(22, true, "editor", 5, true), BenchMakeEnv(40, true, "admin", 2, false)]
+	let counter: List[I64] = [0]
+	b.Iter(() => {
+		let idx = counter[0] % envs.Len()
+		match prog.EvalWithFuncs(envs[idx], funcs) {
+			.Ok(v) => match v {
+				.Bool(flag) => b.Keep(if flag { 1 } else { 0 })
+				_ => b.Keep(-1)
+			}
+			.Err(_) => b.Keep(-1)
+		}
+		counter.Set(0, counter[0] + 1)
+	})
+	b.Keep(counter[0])
+}

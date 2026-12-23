@@ -1,0 +1,272 @@
+//! Bounded stack bytecode VM with string, step, and stack budgets.
+
+fun PushValue(stack: List[ExprValue], v: ExprValue, limits: ExprLimits, ip: I64) -> Unit ! ExprError {
+	if stack.Len() >= limits.maxStack {
+		return .Err(ExprError.At(.LimitExceeded, "operand stack exceeds maxStack", ip))
+	}
+	stack.Push(v)
+	.Ok(.())
+}
+
+fun PopValue(stack: List[ExprValue], ip: I64) -> ExprValue ! ExprError {
+	match stack.Pop() {
+		.Some(v) => .Ok(v)
+		.None => .Err(ExprError.At(.Runtime, "operand stack underflow", ip))
+	}
+}
+
+fun PopValues(stack: List[ExprValue], count: I64, ip: I64) -> List[ExprValue] ! ExprError {
+	if count < 0 || count > stack.Len() {
+		return .Err(ExprError.At(.Runtime, "operand stack underflow", ip))
+	}
+	let vals = List[ExprValue].WithCapacity(count)
+	var i: I64 = 0
+	for i < count {
+		vals.Push(ExprValue.Null)
+		i += 1
+	}
+	var j = count - 1
+	for j >= 0 {
+		vals.Set(j, try PopValue(stack, ip))
+		j -= 1
+	}
+	.Ok(vals)
+}
+
+fun JumpTarget(instr: Instr, codeLen: I64, ip: I64) -> I64 ! ExprError {
+	if instr.a < 0 || instr.a > codeLen {
+		return .Err(ExprError.At(.Runtime, "invalid jump target", ip))
+	}
+	.Ok(instr.a)
+}
+
+fun MakeArrayValue(stack: List[ExprValue], count: I64, ip: I64) -> ExprValue ! ExprError {
+	if count < 0 { return .Err(ExprError.At(.Runtime, "negative array size", ip)) }
+	let items = try PopValues(stack, count, ip)
+	.Ok(ExprValue.Arr(items))
+}
+
+fun MakeObjectValue(stack: List[ExprValue], count: I64, ip: I64) -> ExprValue ! ExprError {
+	if count < 0 || count > stack.Len() / 2 {
+		return .Err(ExprError.At(.Runtime, "operand stack underflow in object literal", ip))
+	}
+	let raw = try PopValues(stack, count * 2, ip)
+	let m = Map[String, ExprValue].New()
+	var i: I64 = 0
+	for i < count {
+		let keyVal = raw[i * 2]
+		let val = raw[i * 2 + 1]
+		match keyVal {
+			.Str(key) => m.Set(key, val)
+			_ => return .Err(ExprError.At(.TypeMismatch, "object literal keys must be strings", ip))
+		}
+		i += 1
+	}
+	.Ok(ExprValue.Obj(m))
+}
+
+/// Evaluates a compiled `Program` with its compile-time budgets and a host function whitelist.
+fun EvaluateProgram(program: Program, env: Env, funcs: Map[String, HostFn]) -> ExprValue ! ExprError {
+	let limits = program.limits
+	try limits.Validate()
+	let code = program.code
+	if code.Len() == 0 { return .Err(ExprError.New(.Syntax, "empty program")) }
+	let stack = List[ExprValue].WithCapacity(16)
+	var ip: I64 = 0
+	var steps: I64 = 0
+	for ip < code.Len() {
+		if steps >= limits.maxSteps {
+			return .Err(ExprError.At(.LimitExceeded, "VM step budget exceeded", ip))
+		}
+		steps += 1
+		let at = ip
+		let instr = code[ip]
+		ip += 1
+		match instr.op {
+			.PushNull => try PushValue(stack, ExprValue.Null, limits, at)
+			.PushBool => try PushValue(stack, ExprValue.Bool(instr.a != 0), limits, at)
+			.PushInt => try PushValue(stack, ExprValue.Int(instr.a), limits, at)
+			.PushFloat => try PushValue(stack, ExprValue.Float(instr.f), limits, at)
+			.PushStr => try PushValue(stack, ExprValue.Str(instr.s), limits, at)
+			.LoadVar => match env.Get(instr.s) {
+				.Some(v) => try PushValue(stack, v, limits, at)
+				.None => return .Err(ExprError.At(.UnknownIdent, "undefined variable '" + instr.s + "'", at))
+			}
+			.LoadMember => {
+				let obj = try PopValue(stack, at)
+				match obj {
+					.Obj(m) => match m.Get(instr.s) {
+						.Some(v) => try PushValue(stack, v, limits, at)
+						.None => return .Err(ExprError.At(.Runtime, "missing member '" + instr.s + "'", at))
+					}
+					_ => return .Err(ExprError.At(.TypeMismatch, "member access '." + instr.s + "' requires Obj, got " + ValueTypeName(obj), at))
+				}
+			}
+			.LoadIndex => {
+				let idx = try PopValue(stack, at)
+				let target = try PopValue(stack, at)
+				let out = try IndexValue(target, idx)
+				try PushValue(stack, out, limits, at)
+			}
+			.MakeArray => {
+				let out = try MakeArrayValue(stack, instr.a, at)
+				try PushValue(stack, out, limits, at)
+			}
+			.MakeObject => {
+				let out = try MakeObjectValue(stack, instr.a, at)
+				try PushValue(stack, out, limits, at)
+			}
+			.Neg => {
+				let v = try PopValue(stack, at)
+				let out = try NegValue(v)
+				try PushValue(stack, out, limits, at)
+			}
+			.Not => {
+				let v = try PopValue(stack, at)
+				let out = try NotValue(v)
+				try PushValue(stack, out, limits, at)
+			}
+			.Add => {
+				let r = try PopValue(stack, at)
+				let l = try PopValue(stack, at)
+				let out = try AddValues(l, r, limits)
+				try PushValue(stack, out, limits, at)
+			}
+			.Sub => {
+				let r = try PopValue(stack, at)
+				let l = try PopValue(stack, at)
+				let out = try SubValues(l, r)
+				try PushValue(stack, out, limits, at)
+			}
+			.Mul => {
+				let r = try PopValue(stack, at)
+				let l = try PopValue(stack, at)
+				let out = try MulValues(l, r)
+				try PushValue(stack, out, limits, at)
+			}
+			.Div => {
+				let r = try PopValue(stack, at)
+				let l = try PopValue(stack, at)
+				let out = try DivValues(l, r)
+				try PushValue(stack, out, limits, at)
+			}
+			.Mod => {
+				let r = try PopValue(stack, at)
+				let l = try PopValue(stack, at)
+				let out = try ModValues(l, r)
+				try PushValue(stack, out, limits, at)
+			}
+			.Eq => {
+				let r = try PopValue(stack, at)
+				let l = try PopValue(stack, at)
+				try PushValue(stack, ExprValue.Bool(ValuesEqual(l, r)), limits, at)
+			}
+			.Ne => {
+				let r = try PopValue(stack, at)
+				let l = try PopValue(stack, at)
+				try PushValue(stack, ExprValue.Bool(!ValuesEqual(l, r)), limits, at)
+			}
+			.Lt => {
+				let r = try PopValue(stack, at)
+				let l = try PopValue(stack, at)
+				let out = try CompareOp(l, r, .Lt)
+				try PushValue(stack, out, limits, at)
+			}
+			.Le => {
+				let r = try PopValue(stack, at)
+				let l = try PopValue(stack, at)
+				let out = try CompareOp(l, r, .Le)
+				try PushValue(stack, out, limits, at)
+			}
+			.Gt => {
+				let r = try PopValue(stack, at)
+				let l = try PopValue(stack, at)
+				let out = try CompareOp(l, r, .Gt)
+				try PushValue(stack, out, limits, at)
+			}
+			.Ge => {
+				let r = try PopValue(stack, at)
+				let l = try PopValue(stack, at)
+				let out = try CompareOp(l, r, .Ge)
+				try PushValue(stack, out, limits, at)
+			}
+			.In => {
+				let r = try PopValue(stack, at)
+				let l = try PopValue(stack, at)
+				let out = try InValues(l, r)
+				try PushValue(stack, out, limits, at)
+			}
+			.CheckBool => {
+				if stack.Len() == 0 {
+					return .Err(ExprError.At(.Runtime, "operand stack underflow", at))
+				}
+				let top = stack[stack.Len() - 1]
+				match top {
+					.Bool(_) => {}
+					_ => return .Err(ExprError.At(.TypeMismatch, "logical operator expects Bool, got " + ValueTypeName(top), at))
+				}
+			}
+			.Jump => {
+				ip = try JumpTarget(instr, code.Len(), at)
+			}
+			.JumpIfFalse => {
+				let cond = try PopValue(stack, at)
+				let b = match cond {
+					.Bool(x) => x
+					_ => return .Err(ExprError.At(.TypeMismatch, "condition expects Bool, got " + ValueTypeName(cond), at))
+				}
+				if !b {
+					ip = try JumpTarget(instr, code.Len(), at)
+				}
+			}
+			.JumpIfFalseKeep => {
+				if stack.Len() == 0 {
+					return .Err(ExprError.At(.Runtime, "operand stack underflow", at))
+				}
+				let top = stack[stack.Len() - 1]
+				let b = match top {
+					.Bool(x) => x
+					_ => return .Err(ExprError.At(.TypeMismatch, "logical operator expects Bool, got " + ValueTypeName(top), at))
+				}
+				if !b {
+					ip = try JumpTarget(instr, code.Len(), at)
+				} else {
+					_ = try PopValue(stack, at)
+				}
+			}
+			.JumpIfTrueKeep => {
+				if stack.Len() == 0 {
+					return .Err(ExprError.At(.Runtime, "operand stack underflow", at))
+				}
+				let top = stack[stack.Len() - 1]
+				let b = match top {
+					.Bool(x) => x
+					_ => return .Err(ExprError.At(.TypeMismatch, "logical operator expects Bool, got " + ValueTypeName(top), at))
+				}
+				if b {
+					ip = try JumpTarget(instr, code.Len(), at)
+				} else {
+					_ = try PopValue(stack, at)
+				}
+			}
+			.CallBuiltin => {
+				let args = try PopValues(stack, instr.a, at)
+				let out = try CallBuiltin(instr.builtin, args, limits)
+				try PushValue(stack, out, limits, at)
+			}
+			.CallHost => {
+				let args = try PopValues(stack, instr.a, at)
+				let hostFn = match funcs.Get(instr.s) {
+					.Some(fn) => fn
+					.None => return .Err(ExprError.At(.UnknownFunc, "unknown function '" + instr.s + "'", at))
+				}
+				let out = try hostFn(args)
+				try PushValue(stack, out, limits, at)
+			}
+		}
+	}
+	if stack.Len() != 1 {
+		return .Err(ExprError.New(.Runtime, "malformed program: final stack depth is " + stack.Len().ToString()))
+	}
+	.Ok(stack[0])
+}
