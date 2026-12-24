@@ -1,0 +1,36 @@
+# Lin Programming Language — LLM Reference (lin 0.21.0)
+
+> Auto-generated directly from the compiler's embedded prelude SSOT and source ASTs (`lin doc --format llms`).
+
+## Syntax & Anti-Hallucination Quick Reference
+- **Declarations**: `fun Name(a: I64, b: String) -> I64 { ... }`, `let x = 1` (immutable), `var y = 2` (mutable), `const N = 10`. Visibility: `pub`, `internal`, or private by default. No `fn`, `mut`, `:=`, or mandatory semicolons.
+- **Methods & Traits**: `def Point { pub fun Len(self) -> F64 { ... }; pub fun Move(var self, dx: F64) { ... } }` and `def Point: ToString { ... }` (use `def`, NOT `impl`).
+- **Types & Generics**: `I8/I16/I32/I64/I128/ISize`, `U8/U16/U32/U64/U128/USize`, `F16/F32/F64`, `Bool`, `Char`, `String`, `Unit` (`F16`/`I128`/`U128` are non-FFI-safe across `@Extern`/`@Export`). Generics use brackets: `List[T]`, `Map[K, V]`, `Set[T]`, `?T` (`Option[T]`), `T ! E` (`Result[T, E]`), `^T` (heap ref), `*T` (unsafe raw ptr).
+- **Literals & Strings**: list `[1, 2]`, map `["k": 1]`, empty map `[:]`, struct `Point{ x: 1; y: 2 }` (separate inline fields with `;` or newlines, NOT `,`), byte literal `b'a'`, string interpolation `"hi ${name}"`, multiline indent-stripped `"""..."""` (content begins on next line), and raw strings `#"no "escape""#` / `#"""..."""#`.
+- **Control Flow**: `if cond { ... } else { ... }`, `if let .Some(v) = opt { ... }`, `for x in xs { ... }`, `for cond { ... }` (NO `while` keyword), `match v { .Ok(x) => x; .Err(e) => ... }`, `defer { ... }`.
+- **Error Handling**: `Result[T, E]` is written `T ! E` with `.Ok(v)` / `.Err(e)`. Propagate errors with prefix `try expr` (NOT postfix `?`). Coalesce `?T` with `opt ?? fallback`.
+- **Concurrency**: `let tk = spawn { ... }; tk.Join()`, `Channel[T].New(cap)` (`ch <- v`, `<-ch`), `Mutex[T].New(init)` (`.With[R]((st) => ...)` / `.Get()` / `.Set(v)`).
+- **Attributes & Testing**: `@Test fun TestFoo(t: ^testing.Test)`, `@Bench fun BenchFoo(b: ^testing.Bench)`, `@Derive(.Ord, .ToString)`, `@When(BuildTarget.OS == .Windows)`, `@file:When(...)`, `@Embed("file")`, `@Extern("sym", abi: "c")`.
+- **Machine-Readable CLI**: `lin check --format json`, `lin build --format json`, `lin test --format json`, `lin inspect --format json`, `lin targets --format json`, `lin doc --format llms`, `lin mcp`.
+
+## Module `src`
+Flat-arena AST: nodes live in one `List[AstNode]` and link by `NodeId = I32`.
+- `pub struct Program { /* private fields */ }` — Compiled, immutable, shareable expression program.
+- `pub enum ExprErrorKind { Syntax TypeMismatch UnknownIdent UnknownFunc DivByZero LimitExceeded Runtime }` — Classification of expression compile-time and runtime failures.
+- `pub fun ExprErrorKind.ToString(self) -> String` — Returns the canonical machine-friendly error kind name.
+- `pub struct ExprError { pub kind: ExprErrorKind pub message: String pub position: I64 }` — Error returned while compiling or evaluating an expression.
+- `pub fun ExprError.New(kind: ExprErrorKind, message: String) -> ExprError` — Creates an error with `kind` and `message`.
+- `pub fun ExprError.ToString(self) -> String` — Formats this error as `Kind: message (at N)` when a position is present.
+- `pub fun Compile(src: String) -> Result[Program,ExprError]` — Compiles `src` with default `ExprLimits`.
+- `pub fun CompileWithLimits(src: String, limits: ExprLimits) -> Result[Program,ExprError]` — Compiles `src` with explicit hard budgets.
+- `pub fun Eval(src: String, env: Env) -> Result[ExprValue,ExprError]` — One-line compile + evaluate convenience with default limits and no host functions.
+- `pub fun Program.Eval(self, env: Env) -> Result[ExprValue,ExprError]` — Evaluates this compiled program with its compile-time budgets and no host functions.
+- `pub fun Program.EvalWithFuncs(self, env: Env, funcs: Map[String,HostFn]) -> Result[ExprValue,ExprError]` — Evaluates this compiled program with an explicit `name -> HostFn` whitelist map.
+- `pub type HostFn = Func(List[ExprValue])->Result[ExprValue,ExprError]` — A pure host function callable from expressions as `name(arg1, ...)`.
+- `pub struct ExprLimits { pub maxExprBytes: I64 pub maxTokens: I64 pub maxAstDepth: I64 pub maxInstructions: I64 pub maxSteps: I64 pub maxStack: I64 pub maxStringBytes: I64 }` — Hard resource budgets enforced by every compile and evaluation entry point.
+- `pub fun ExprLimits.Default() -> ExprLimits` — Returns the default production budgets.
+- `pub enum ExprValue { Null Bool(Bool) Int(I64) Float(F64) Str(String) Arr(List[ExprValue]) Obj(Map[String,ExprValue]) }` — Dynamic value produced and consumed by expression evaluation.
+- `pub type Env = Map[String,ExprValue]` — Bindings available to an expression at evaluation time.
+- `pub fun ExprValue.Eq(self, other: ExprValue) -> Bool` — Deep structural equality so values can be compared with `==` and `t.Equal`.
+- `pub fun ExprValue.ToString(self) -> String` — Best-effort deterministic display used by diagnostics and `str`.
+
