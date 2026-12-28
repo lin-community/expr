@@ -50,8 +50,14 @@ def ExprError {
 def ExprError: ToString {
 	/// Formats this error as `Kind: message (at N)` when a position is present.
 	pub fun ToString(self) -> String {
-		let base = if self.message.Len() == 0 { self.kind.ToString() } else { self.kind.ToString() + ": " + self.message }
-		if self.position < 0 { return base }
+		let base = if self.message.Len() == 0 {
+			self.kind.ToString()
+		} else {
+			self.kind.ToString() + ": " + self.message
+		}
+		if self.position < 0 {
+			return base
+		}
 		base + " (at " + self.position.ToString() + ")"
 	}
 }

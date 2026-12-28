@@ -97,19 +97,45 @@ def Program {
 
 /// Resolves a built-in function name, returning `.None` when `name` is host-defined.
 fun BuiltinByName(name: String) -> ?Builtin {
-	if name == "len" { return .Some(.Len) }
-	if name == "lower" { return .Some(.Lower) }
-	if name == "upper" { return .Some(.Upper) }
-	if name == "trim" { return .Some(.Trim) }
-	if name == "startsWith" { return .Some(.StartsWith) }
-	if name == "endsWith" { return .Some(.EndsWith) }
-	if name == "contains" { return .Some(.Contains) }
-	if name == "abs" { return .Some(.Abs) }
-	if name == "min" { return .Some(.Min) }
-	if name == "max" { return .Some(.Max) }
-	if name == "int" { return .Some(.Int) }
-	if name == "float" { return .Some(.Float) }
-	if name == "str" { return .Some(.Str) }
+	if name == "len" {
+		return .Some(.Len)
+	}
+	if name == "lower" {
+		return .Some(.Lower)
+	}
+	if name == "upper" {
+		return .Some(.Upper)
+	}
+	if name == "trim" {
+		return .Some(.Trim)
+	}
+	if name == "startsWith" {
+		return .Some(.StartsWith)
+	}
+	if name == "endsWith" {
+		return .Some(.EndsWith)
+	}
+	if name == "contains" {
+		return .Some(.Contains)
+	}
+	if name == "abs" {
+		return .Some(.Abs)
+	}
+	if name == "min" {
+		return .Some(.Min)
+	}
+	if name == "max" {
+		return .Some(.Max)
+	}
+	if name == "int" {
+		return .Some(.Int)
+	}
+	if name == "float" {
+		return .Some(.Float)
+	}
+	if name == "str" {
+		return .Some(.Str)
+	}
 	.None
 }
 
@@ -251,11 +277,14 @@ def Compiler {
 			}
 			.Call => {
 				let argc = node.children.Len()
-				var bi: ?Builtin = BuiltinByName(node.strVal)
+				let bi: ?Builtin = BuiltinByName(node.strVal)
 				match bi {
 					.Some(b) => {
 						if BuiltinArity(b) != argc {
-							return .Err(ExprError.New(.Syntax, "function '" + node.strVal + "' expects " + BuiltinArity(b).ToString() + " argument(s)"))
+							return .Err(ExprError.New(
+								.Syntax,
+								"function '" + node.strVal + "' expects " + BuiltinArity(b).ToString() + " argument(s)",
+							))
 						}
 					}
 					.None => {}
@@ -277,7 +306,9 @@ def Compiler {
 
 /// Compiles a parsed Flat-Arena AST into a `Program` under `limits`.
 fun CompileAst(ast: Ast, limits: ExprLimits) -> Program ! ExprError {
-	if ast.root < 0 { return .Err(ExprError.New(.Syntax, "empty AST")) }
+	if ast.root < 0 {
+		return .Err(ExprError.New(.Syntax, "empty AST"))
+	}
 	var c = Compiler{ ast: ast; code: List[Instr].WithCapacity(16); limits: limits }
 	try c.CompileNode(ast.root)
 	.Ok(Program{ code: c.code; limits: limits })

@@ -4,7 +4,10 @@ import core.math
 import std.strings
 
 fun TypeErr(opName: String, l: ExprValue, r: ExprValue) -> ExprError {
-	ExprError.New(.TypeMismatch, "operator '" + opName + "' cannot apply to " + ValueTypeName(l) + " and " + ValueTypeName(r))
+	ExprError.New(
+		.TypeMismatch,
+		"operator '" + opName + "' cannot apply to " + ValueTypeName(l) + " and " + ValueTypeName(r),
+	)
 }
 
 fun FloatChecked(x: F64, opName: String) -> ExprValue ! ExprError {
@@ -119,14 +122,18 @@ fun DivValues(l: ExprValue, r: ExprValue) -> ExprValue ! ExprError {
 	match l {
 		.Int(a) => match r {
 			.Int(b) => {
-				if b == 0 { return .Err(ExprError.New(.DivByZero, "division by zero")) }
+				if b == 0 {
+					return .Err(ExprError.New(.DivByZero, "division by zero"))
+				}
 				if a == I64.MIN && b == -1 {
 					return .Err(ExprError.New(.Runtime, "integer overflow in '/'"))
 				}
 				.Ok(ExprValue.Int(a / b))
 			}
 			.Float(b) => {
-				if b == 0.0 { return .Err(ExprError.New(.DivByZero, "float division by zero")) }
+				if b == 0.0 {
+					return .Err(ExprError.New(.DivByZero, "float division by zero"))
+				}
 				FloatChecked(a as F64 / b, "/")
 			}
 			_ => .Err(TypeErr("/", l, r))
@@ -140,7 +147,9 @@ fun DivValues(l: ExprValue, r: ExprValue) -> ExprValue ! ExprError {
 				FloatChecked(a / bf, "/")
 			}
 			.Float(b) => {
-				if b == 0.0 { return .Err(ExprError.New(.DivByZero, "float division by zero")) }
+				if b == 0.0 {
+					return .Err(ExprError.New(.DivByZero, "float division by zero"))
+				}
 				FloatChecked(a / b, "/")
 			}
 			_ => .Err(TypeErr("/", l, r))
@@ -154,8 +163,12 @@ fun ModValues(l: ExprValue, r: ExprValue) -> ExprValue ! ExprError {
 	match l {
 		.Int(a) => match r {
 			.Int(b) => {
-				if b == 0 { return .Err(ExprError.New(.DivByZero, "division by zero in '%'")) }
-				if a == I64.MIN && b == -1 { return .Ok(ExprValue.Int(0)) }
+				if b == 0 {
+					return .Err(ExprError.New(.DivByZero, "division by zero in '%'"))
+				}
+				if a == I64.MIN && b == -1 {
+					return .Ok(ExprValue.Int(0))
+				}
 				.Ok(ExprValue.Int(a % b))
 			}
 			.Float(b) => {
@@ -188,8 +201,12 @@ fun ModValues(l: ExprValue, r: ExprValue) -> ExprValue ! ExprError {
 }
 
 fun CmpF(a: F64, b: F64) -> I64 {
-	if a < b { return -1 }
-	if a > b { return 1 }
+	if a < b {
+		return -1
+	}
+	if a > b {
+		return 1
+	}
 	0
 }
 
@@ -232,7 +249,9 @@ fun InValues(l: ExprValue, r: ExprValue) -> ExprValue ! ExprError {
 		.Arr(items) => {
 			var i = 0
 			for i < items.Len() {
-				if ValuesEqual(l, items[i]) { return .Ok(ExprValue.Bool(true)) }
+				if ValuesEqual(l, items[i]) {
+					return .Ok(ExprValue.Bool(true))
+				}
 				i += 1
 			}
 			.Ok(ExprValue.Bool(false))
@@ -251,11 +270,18 @@ fun InValues(l: ExprValue, r: ExprValue) -> ExprValue ! ExprError {
 
 /// Applies equality/inequality/relational operators.
 fun CompareOp(l: ExprValue, r: ExprValue, op: AstOp) -> ExprValue ! ExprError {
-	if op == .Eq { return .Ok(ExprValue.Bool(ValuesEqual(l, r))) }
-	if op == .Ne { return .Ok(ExprValue.Bool(!ValuesEqual(l, r))) }
+	if op == .Eq {
+		return .Ok(ExprValue.Bool(ValuesEqual(l, r)))
+	}
+	if op == .Ne {
+		return .Ok(ExprValue.Bool(!ValuesEqual(l, r)))
+	}
 	let cmp = match CmpValues(l, r) {
 		.Some(c) => c
-		.None => return .Err(ExprError.New(.TypeMismatch, "comparison '" + AstOpName(op) + "' cannot apply to " + ValueTypeName(l) + " and " + ValueTypeName(r)))
+		.None => return .Err(ExprError.New(
+			.TypeMismatch,
+			"comparison '" + AstOpName(op) + "' cannot apply to " + ValueTypeName(l) + " and " + ValueTypeName(r),
+		))
 	}
 	let res = if op == .Lt {
 		cmp < 0
@@ -292,19 +318,31 @@ fun AstOpName(op: AstOp) -> String {
 }
 
 fun Utf8SeqLen(first: U8) -> I64 {
-	if first < 0x80u8 { return 1 }
-	if first >= 0xC2u8 && first <= 0xDFu8 { return 2 }
-	if first >= 0xE0u8 && first <= 0xEFu8 { return 3 }
-	if first >= 0xF0u8 && first <= 0xF4u8 { return 4 }
+	if first < 0x80u8 {
+		return 1
+	}
+	if first >= 0xC2u8 && first <= 0xDFu8 {
+		return 2
+	}
+	if first >= 0xE0u8 && first <= 0xEFu8 {
+		return 3
+	}
+	if first >= 0xF0u8 && first <= 0xF4u8 {
+		return 4
+	}
 	1
 }
 
 fun CharByteStart(s: String, charIdx: I64) -> I64 {
-	if charIdx < 0 { return -1 }
+	if charIdx < 0 {
+		return -1
+	}
 	var pos: I64 = 0
 	var idx: I64 = 0
 	for pos < s.Len() {
-		if idx == charIdx { return pos }
+		if idx == charIdx {
+			return pos
+		}
 		let step = Utf8SeqLen(s.ByteAt(pos))
 		pos += step
 		idx += 1

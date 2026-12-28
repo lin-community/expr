@@ -18,19 +18,11 @@ fun CheckStringLen(s: String, limits: ExprLimits) -> String ! ExprError {
 }
 
 fun IntMin(a: I64, b: I64) -> I64 {
-	if a < b {
-		a
-	} else {
-		b
-	}
+	if a < b { a } else { b }
 }
 
 fun IntMax(a: I64, b: I64) -> I64 {
-	if a > b {
-		a
-	} else {
-		b
-	}
+	if a > b { a } else { b }
 }
 
 fun BuiltinContains(container: ExprValue, needle: ExprValue) -> ExprValue ! ExprError {
@@ -42,7 +34,9 @@ fun BuiltinContains(container: ExprValue, needle: ExprValue) -> ExprValue ! Expr
 		.Arr(items) => {
 			var i = 0
 			for i < items.Len() {
-				if ValuesEqual(items[i], needle) { return .Ok(ExprValue.Bool(true)) }
+				if ValuesEqual(items[i], needle) {
+					return .Ok(ExprValue.Bool(true))
+				}
 				i += 1
 			}
 			.Ok(ExprValue.Bool(false))
@@ -76,16 +70,28 @@ fun BuiltinMinMax(args: List[ExprValue], wantMax: Bool) -> ExprValue ! ExprError
 			.Int(y) => .Ok(ExprValue.Int(if wantMax { IntMax(x, y) } else { IntMin(x, y) }))
 			.Float(yf) => {
 				let xf = x as F64
-				.Ok(ExprValue.Float(if wantMax { math.Max(xf, yf) } else { math.Min(xf, yf) }))
+				.Ok(ExprValue.Float(if wantMax {
+					math.Max(xf, yf)
+				} else {
+					math.Min(xf, yf)
+				}))
 			}
 			_ => .Err(ExprError.New(.TypeMismatch, "min()/max() expect numeric arguments"))
 		}
 		.Float(xf) => match b {
 			.Int(y) => {
 				let yf = y as F64
-				.Ok(ExprValue.Float(if wantMax { math.Max(xf, yf) } else { math.Min(xf, yf) }))
+				.Ok(ExprValue.Float(if wantMax {
+					math.Max(xf, yf)
+				} else {
+					math.Min(xf, yf)
+				}))
 			}
-			.Float(yf) => .Ok(ExprValue.Float(if wantMax { math.Max(xf, yf) } else { math.Min(xf, yf) }))
+			.Float(yf) => .Ok(ExprValue.Float(if wantMax {
+				math.Max(xf, yf)
+			} else {
+				math.Min(xf, yf)
+			}))
 			_ => .Err(ExprError.New(.TypeMismatch, "min()/max() expect numeric arguments"))
 		}
 		_ => .Err(ExprError.New(.TypeMismatch, "min()/max() expect numeric arguments"))
@@ -147,7 +153,9 @@ fun BuiltinToFloat(v: ExprValue) -> ExprValue ! ExprError {
 /// Executes built-in function `b` on `args` (already evaluated in left-to-right order).
 fun CallBuiltin(b: Builtin, args: List[ExprValue], limits: ExprLimits) -> ExprValue ! ExprError {
 	let want = BuiltinArity(b)
-	if args.Len() != want { return .Err(WrongArgs(b.ToString(), args.Len(), want)) }
+	if args.Len() != want {
+		return .Err(WrongArgs(b.ToString(), args.Len(), want))
+	}
 	match b {
 		.Len => match args[0] {
 			.Str(s) => .Ok(ExprValue.Int(s.Len()))

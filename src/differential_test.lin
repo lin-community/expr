@@ -77,7 +77,8 @@ fun TreeWalk(ast: Ast, id: NodeId, env: Env) -> ExprValue ! ExprError {
 				let l = try TreeWalk(ast, node.a, env)
 				let r = try TreeWalk(ast, node.b, env)
 				let limits = ExprLimits.Default()
-				if node.op == .Eq || node.op == .Ne || node.op == .Lt || node.op == .Le || node.op == .Gt || node.op == .Ge {
+				if node.op == .Eq || node.op == .Ne || node.op == .Lt || node.op == .Le ||
+						node.op == .Gt || node.op == .Ge {
 					CompareOp(l, r, node.op)
 				} else if node.op == .In {
 					InValues(l, r)
@@ -144,10 +145,28 @@ fun DiffPick(state: ^I64, n: I64) -> I64 {
 
 fun DiffEnv() -> Env {
 	let arr: List[ExprValue] = [ExprValue.Int(1), ExprValue.Int(2), ExprValue.Int(3)]
-	let obj: Map[String, ExprValue] = ["x": ExprValue.Int(7), "y": ExprValue.Str("ok"), "flag": ExprValue.Bool(false)]
+	let obj: Map[String, ExprValue] = [
+		"x": ExprValue.Int(7),
+		"y": ExprValue.Str("ok"),
+		"flag": ExprValue.Bool(false),
+	]
 	let nums: List[ExprValue] = [ExprValue.Int(10), ExprValue.Int(20)]
-	let nested: Map[String, ExprValue] = ["name": ExprValue.Str("inner"), "nums": ExprValue.Arr(nums)]
-	["a": ExprValue.Int(3), "b": ExprValue.Int(-2), "c": ExprValue.Float(1.5), "s": ExprValue.Str("Hello"), "t": ExprValue.Str("world"), "flag": ExprValue.Bool(true), "off": ExprValue.Bool(false), "arr": ExprValue.Arr(arr), "obj": ExprValue.Obj(obj), "nested": ExprValue.Obj(nested)]
+	let nested: Map[String, ExprValue] = [
+		"name": ExprValue.Str("inner"),
+		"nums": ExprValue.Arr(nums),
+	]
+	[
+		"a": ExprValue.Int(3),
+		"b": ExprValue.Int(-2),
+		"c": ExprValue.Float(1.5),
+		"s": ExprValue.Str("Hello"),
+		"t": ExprValue.Str("world"),
+		"flag": ExprValue.Bool(true),
+		"off": ExprValue.Bool(false),
+		"arr": ExprValue.Arr(arr),
+		"obj": ExprValue.Obj(obj),
+		"nested": ExprValue.Obj(nested),
+	]
 }
 
 fun GenSmall(state: ^I64) -> String {
@@ -161,10 +180,17 @@ fun GenNonZero(state: ^I64) -> String {
 }
 
 fun GenInt(state: ^I64, depth: I64) -> String {
-	let base: Slice[String] = ["0", "1", "2", "7", "42", "-1", "a", "b", "obj.x", "len(s)", "len(arr)", "len(obj)", "len(nested.nums)"]
-	if depth <= 0 { return base[DiffPick(state, 13)] }
+	let base: Slice[String] = [
+		"0", "1", "2", "7", "42", "-1", "a", "b", "obj.x", "len(s)", "len(arr)", "len(obj)",
+		"len(nested.nums)",
+	]
+	if depth <= 0 {
+		return base[DiffPick(state, 13)]
+	}
 	let k = DiffPick(state, 14)
-	if k < 4 { return base[DiffPick(state, 13)] }
+	if k < 4 {
+		return base[DiffPick(state, 13)]
+	}
 	if k == 4 {
 		return "(" + GenInt(state, depth - 1) + " + " + GenInt(state, depth - 1) + ")"
 	}
@@ -180,23 +206,33 @@ fun GenInt(state: ^I64, depth: I64) -> String {
 	if k == 8 {
 		return "(" + GenInt(state, depth - 1) + " % " + GenNonZero(state) + ")"
 	}
-	if k == 9 { return "-(" + GenInt(state, depth - 1) + ")" }
-	if k == 10 { return "abs(" + GenInt(state, depth - 1) + ")" }
+	if k == 9 {
+		return "-(" + GenInt(state, depth - 1) + ")"
+	}
+	if k == 10 {
+		return "abs(" + GenInt(state, depth - 1) + ")"
+	}
 	if k == 11 {
 		return "min(" + GenInt(state, depth - 1) + ", " + GenInt(state, depth - 1) + ")"
 	}
 	if k == 12 {
 		return "max(" + GenInt(state, depth - 1) + ", " + GenInt(state, depth - 1) + ")"
 	}
-	if k == 13 { return "int(" + GenInt(state, depth - 1) + ")" }
+	if k == 13 {
+		return "int(" + GenInt(state, depth - 1) + ")"
+	}
 	"len(nested.name)"
 }
 
 fun GenFloat(state: ^I64, depth: I64) -> String {
 	let base: Slice[String] = ["0.5", "1.25", "-2.5", "c", "float(a)", "float(b)", "abs(-1.5)"]
-	if depth <= 0 { return base[DiffPick(state, 7)] }
+	if depth <= 0 {
+		return base[DiffPick(state, 7)]
+	}
 	let k = DiffPick(state, 8)
-	if k < 3 { return base[DiffPick(state, 7)] }
+	if k < 3 {
+		return base[DiffPick(state, 7)]
+	}
 	if k == 3 {
 		return "(" + GenFloat(state, depth - 1) + " + " + GenFloat(state, depth - 1) + ")"
 	}
@@ -206,7 +242,9 @@ fun GenFloat(state: ^I64, depth: I64) -> String {
 	if k == 5 {
 		return "(" + GenFloat(state, depth - 1) + " / " + GenNonZero(state) + ".0)"
 	}
-	if k == 6 { return "abs(" + GenFloat(state, depth - 1) + ")" }
+	if k == 6 {
+		return "abs(" + GenFloat(state, depth - 1) + ")"
+	}
 	if k == 7 {
 		return "min(" + GenFloat(state, depth - 1) + ", " + GenInt(state, depth - 1) + ")"
 	}
@@ -214,25 +252,46 @@ fun GenFloat(state: ^I64, depth: I64) -> String {
 }
 
 fun GenStr(state: ^I64, depth: I64) -> String {
-	let base: Slice[String] = ["\"hello\"", "\"Lin\"", "s", "t", "lower(s)", "upper(t)", "trim(\"  hi  \")", "str(12)"]
-	if depth <= 0 { return base[DiffPick(state, 8)] }
+	let base: Slice[String] = [
+		#""hello""#, #""Lin""#, "s", "t", "lower(s)", "upper(t)", #"trim("  hi  ")"#, "str(12)",
+	]
+	if depth <= 0 {
+		return base[DiffPick(state, 8)]
+	}
 	let k = DiffPick(state, 8)
-	if k < 3 { return base[DiffPick(state, 8)] }
+	if k < 3 {
+		return base[DiffPick(state, 8)]
+	}
 	if k == 3 {
 		return "(" + GenStr(state, depth - 1) + " + " + GenStr(state, depth - 1) + ")"
 	}
-	if k == 4 { return "lower(" + GenStr(state, depth - 1) + ")" }
-	if k == 5 { return "upper(" + GenStr(state, depth - 1) + ")" }
-	if k == 6 { return "trim(" + GenStr(state, depth - 1) + ")" }
-	if k == 7 { return "str(" + GenInt(state, depth - 1) + ")" }
-	"\"hello\"[" + DiffPick(state, 5).ToString() + "]"
+	if k == 4 {
+		return "lower(" + GenStr(state, depth - 1) + ")"
+	}
+	if k == 5 {
+		return "upper(" + GenStr(state, depth - 1) + ")"
+	}
+	if k == 6 {
+		return "trim(" + GenStr(state, depth - 1) + ")"
+	}
+	if k == 7 {
+		return "str(" + GenInt(state, depth - 1) + ")"
+	}
+	#""hello"["# + DiffPick(state, 5).ToString() + "]"
 }
 
 fun GenBool(state: ^I64, depth: I64) -> String {
-	let base: Slice[String] = ["true", "false", "flag", "off", "startsWith(s, \"He\")", "endsWith(t, \"ld\")", "contains(s, \"ell\")", "contains(arr, 2)"]
-	if depth <= 0 { return base[DiffPick(state, 8)] }
+	let base: Slice[String] = [
+		"true", "false", "flag", "off", #"startsWith(s, "He")"#, #"endsWith(t, "ld")"#,
+		#"contains(s, "ell")"#, "contains(arr, 2)",
+	]
+	if depth <= 0 {
+		return base[DiffPick(state, 8)]
+	}
 	let k = DiffPick(state, 11)
-	if k < 3 { return base[DiffPick(state, 8)] }
+	if k < 3 {
+		return base[DiffPick(state, 8)]
+	}
 	if k == 3 {
 		return "(" + GenInt(state, depth - 1) + " < " + GenInt(state, depth - 1) + ")"
 	}
@@ -245,8 +304,12 @@ fun GenBool(state: ^I64, depth: I64) -> String {
 	if k == 6 {
 		return "(" + GenStr(state, depth - 1) + " == " + GenStr(state, depth - 1) + ")"
 	}
-	if k == 7 { return "(" + GenInt(state, depth - 1) + " in arr)" }
-	if k == 8 { return "!" + GenBool(state, depth - 1) }
+	if k == 7 {
+		return "(" + GenInt(state, depth - 1) + " in arr)"
+	}
+	if k == 8 {
+		return "!" + GenBool(state, depth - 1)
+	}
 	if k == 9 {
 		return "(" + GenBool(state, depth - 1) + " && " + GenBool(state, depth - 1) + ")"
 	}
@@ -258,9 +321,15 @@ fun GenBool(state: ^I64, depth: I64) -> String {
 
 fun GenAny(state: ^I64, depth: I64) -> String {
 	let k = DiffPick(state, 4)
-	if k == 0 { return GenInt(state, depth) }
-	if k == 1 { return GenFloat(state, depth) }
-	if k == 2 { return GenStr(state, depth) }
+	if k == 0 {
+		return GenInt(state, depth)
+	}
+	if k == 1 {
+		return GenFloat(state, depth)
+	}
+	if k == 2 {
+		return GenStr(state, depth)
+	}
 	GenBool(state, depth)
 }
 
@@ -340,7 +409,39 @@ fun TestDifferential300RandomExpressions(t: ^testing.Test) {
 @Test
 fun TestDifferentialErrorParity(t: ^testing.Test) {
 	let env = DiffEnv()
-	let cases: Slice[String] = ["1 / 0", "1 % 0", "(-9223372036854775807 - 1) / -1", "(-9223372036854775807 - 1) * -1", "(-9223372036854775807 - 1) - 1", "9223372036854775807 + 1", "-(-9223372036854775807 - 1)", "abs(-9223372036854775807 - 1)", "1.0 / 0.0", "1e308 * 10.0", "missingVar", "missingVar + 1", "true ? missingVar : 1", "false ? 1 : missingVar", "false && (1 / 0 == 0)", "true || (1 / 0 == 0)", "false ? 1 / 0 : 9", "1 + \"a\"", "1 < \"a\"", "1 in 2", "len(1)", "min(\"a\", \"b\")", "[1][9]", "\"abc\"[9]", "{a: 1}.b", "!1", "true && 1", "1 && true", "false || 1", "int(\"abc\")", "unknownFn(1)"]
+	let cases: Slice[String] = [
+		"1 / 0",
+		"1 % 0",
+		"(-9223372036854775807 - 1) / -1",
+		"(-9223372036854775807 - 1) * -1",
+		"(-9223372036854775807 - 1) - 1",
+		"9223372036854775807 + 1",
+		"-(-9223372036854775807 - 1)",
+		"abs(-9223372036854775807 - 1)",
+		"1.0 / 0.0",
+		"1e308 * 10.0",
+		"missingVar",
+		"missingVar + 1",
+		"true ? missingVar : 1",
+		"false ? 1 : missingVar",
+		"false && (1 / 0 == 0)",
+		"true || (1 / 0 == 0)",
+		"false ? 1 / 0 : 9",
+		#"1 + "a""#,
+		#"1 < "a""#,
+		"1 in 2",
+		"len(1)",
+		#"min("a", "b")"#,
+		"[1][9]",
+		#""abc"[9]"#,
+		"{a: 1}.b",
+		"!1",
+		"true && 1",
+		"1 && true",
+		"false || 1",
+		#"int("abc")"#,
+		"unknownFn(1)",
+	]
 	var i = 0
 	for i < cases.Len() {
 		_ = DiffCompareCase(t, cases[i], env, "errparity " + i.ToString())

@@ -41,7 +41,9 @@ fun JumpTarget(instr: Instr, codeLen: I64, ip: I64) -> I64 ! ExprError {
 }
 
 fun MakeArrayValue(stack: List[ExprValue], count: I64, ip: I64) -> ExprValue ! ExprError {
-	if count < 0 { return .Err(ExprError.At(.Runtime, "negative array size", ip)) }
+	if count < 0 {
+		return .Err(ExprError.At(.Runtime, "negative array size", ip))
+	}
 	let items = try PopValues(stack, count, ip)
 	.Ok(ExprValue.Arr(items))
 }
@@ -70,7 +72,9 @@ fun EvaluateProgram(program: Program, env: Env, funcs: Map[String, HostFn]) -> E
 	let limits = program.limits
 	try limits.Validate()
 	let code = program.code
-	if code.Len() == 0 { return .Err(ExprError.New(.Syntax, "empty program")) }
+	if code.Len() == 0 {
+		return .Err(ExprError.New(.Syntax, "empty program"))
+	}
 	let stack = List[ExprValue].WithCapacity(16)
 	var ip: I64 = 0
 	var steps: I64 = 0
@@ -99,7 +103,11 @@ fun EvaluateProgram(program: Program, env: Env, funcs: Map[String, HostFn]) -> E
 						.Some(v) => try PushValue(stack, v, limits, at)
 						.None => return .Err(ExprError.At(.Runtime, "missing member '" + instr.s + "'", at))
 					}
-					_ => return .Err(ExprError.At(.TypeMismatch, "member access '." + instr.s + "' requires Obj, got " + ValueTypeName(obj), at))
+					_ => return .Err(ExprError.At(
+						.TypeMismatch,
+						"member access '." + instr.s + "' requires Obj, got " + ValueTypeName(obj),
+						at,
+					))
 				}
 			}
 			.LoadIndex => {

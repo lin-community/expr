@@ -82,7 +82,9 @@ def Ast {
 
 	/// Returns the recorded structural depth of node `id` (`0` for `-1`).
 	fun DepthOf(self, id: NodeId) -> I32 {
-		if id < 0 { return 0 }
+		if id < 0 {
+			return 0
+		}
 		self.nodes[id as I64].depth
 	}
 
@@ -94,19 +96,11 @@ def Ast {
 
 /// Computes `1 + max(a, b)` as I32 depth for binary nodes.
 fun Depth2(a: I32, b: I32) -> I32 {
-	if a > b {
-		a + 1
-	} else {
-		b + 1
-	}
+	if a > b { a + 1 } else { b + 1 }
 }
 
 /// Computes `1 + max(a, b, c)` as I32 depth for ternary nodes.
 fun Depth3(a: I32, b: I32, c: I32) -> I32 {
 	let m = if a > b { a } else { b }
-	if m > c {
-		m + 1
-	} else {
-		c + 1
-	}
+	if m > c { m + 1 } else { c + 1 }
 }

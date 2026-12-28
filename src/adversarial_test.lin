@@ -140,7 +140,7 @@ fun TestAdvStackAndStringBudgets(t: ^testing.Test) {
 		.Err(e) => t.Assert(e.kind == .LimitExceeded)
 	}
 
-	let p5 = match CompileWithLimits("\"ab\" + \"cde\"", ExprLimits{ maxStringBytes: 5 }) {
+	let p5 = match CompileWithLimits(#""ab" + "cde""#, ExprLimits{ maxStringBytes: 5 }) {
 		.Ok(x) => x
 		.Err(e) => {
 			t.Fail("compile exact maxStringBytes failed: " + e.ToString())
@@ -151,7 +151,7 @@ fun TestAdvStackAndStringBudgets(t: ^testing.Test) {
 		.Ok(v) => t.Equal(v, ExprValue.Str("abcde"))
 		.Err(e) => t.Fail("exact maxStringBytes must pass: " + e.ToString())
 	}
-	AdvEvalKind(t, "\"ab\" + \"cdef\"", AdvEnv(), ExprLimits{ maxStringBytes: 5 }, .LimitExceeded, "maxStringBytes+1")
+	AdvEvalKind(t, #""ab" + "cdef""#, AdvEnv(), ExprLimits{ maxStringBytes: 5 }, .LimitExceeded, "maxStringBytes+1")
 	let longEnv: Env = ["x": ExprValue.Str("a".Repeat(30))]
 	let lowStr = match CompileWithLimits("lower(x)", ExprLimits{ maxStringBytes: 20 }) {
 		.Ok(x) => x
@@ -205,32 +205,32 @@ fun TestAdvIllegalInputAndTypeMismatch(t: ^testing.Test) {
 	AdvCompileKind(t, "1e400", defaults, .Syntax, "float literal overflow")
 	AdvCompileKind(t, "while (true) {}", defaults, .Syntax, "while loop rejected")
 	AdvCompileKind(t, "for x in [1] {}", defaults, .Syntax, "for loop rejected")
-	AdvEvalDefaultKind(t, "eval(\"1\")", .UnknownFunc, "dynamic eval unknown host")
+	AdvEvalDefaultKind(t, #"eval("1")"#, .UnknownFunc, "dynamic eval unknown host")
 
 	let env = AdvEnv()
-	AdvEvalDefaultKind(t, "\"a\" + 1", .TypeMismatch, "str + int")
+	AdvEvalDefaultKind(t, #""a" + 1"#, .TypeMismatch, "str + int")
 	AdvEvalDefaultKind(t, "1 + null", .TypeMismatch, "int + null")
-	AdvEvalDefaultKind(t, "1 - \"a\"", .TypeMismatch, "int - str")
-	AdvEvalDefaultKind(t, "\"a\" * 2", .TypeMismatch, "str * int")
-	AdvEvalDefaultKind(t, "\"a\" / 2", .TypeMismatch, "str / int")
+	AdvEvalDefaultKind(t, #"1 - "a""#, .TypeMismatch, "int - str")
+	AdvEvalDefaultKind(t, #""a" * 2"#, .TypeMismatch, "str * int")
+	AdvEvalDefaultKind(t, #""a" / 2"#, .TypeMismatch, "str / int")
 	AdvEvalDefaultKind(t, "[1] + [2]", .TypeMismatch, "arr + arr")
 	AdvEvalDefaultKind(t, "true + false", .TypeMismatch, "bool + bool")
-	AdvEvalDefaultKind(t, "\"a\" < 1", .TypeMismatch, "str < int")
+	AdvEvalDefaultKind(t, #""a" < 1"#, .TypeMismatch, "str < int")
 	AdvEvalDefaultKind(t, "1 in 2", .TypeMismatch, "in int")
-	AdvEvalDefaultKind(t, "1 in \"abc\"", .TypeMismatch, "int in str")
+	AdvEvalDefaultKind(t, #"1 in "abc""#, .TypeMismatch, "int in str")
 	AdvEvalDefaultKind(t, "1 in {a: 1}", .TypeMismatch, "int in obj")
-	AdvEvalDefaultKind(t, "[1][\"x\"]", .TypeMismatch, "arr index str")
+	AdvEvalDefaultKind(t, #"[1]["x"]"#, .TypeMismatch, "arr index str")
 	AdvEvalDefaultKind(t, "{a: 1}[0]", .TypeMismatch, "obj index int")
-	AdvEvalDefaultKind(t, "\"abc\"[true]", .TypeMismatch, "str index bool")
+	AdvEvalDefaultKind(t, #""abc"[true]"#, .TypeMismatch, "str index bool")
 	AdvEvalDefaultKind(t, "[1, 2].x", .TypeMismatch, "member on arr")
 	AdvEvalDefaultKind(t, "1 ? 2 : 3", .TypeMismatch, "non-bool cond")
 	AdvEvalDefaultKind(t, "false ? 1 : 1 ? 2 : 3", .TypeMismatch, "non-bool nested cond")
-	AdvEvalDefaultKind(t, "!\"x\"", .TypeMismatch, "not non-bool")
+	AdvEvalDefaultKind(t, #"!"x""#, .TypeMismatch, "not non-bool")
 	AdvEvalDefaultKind(t, "true && 1", .TypeMismatch, "and rhs non-bool")
 	AdvEvalDefaultKind(t, "1 && true", .TypeMismatch, "and lhs non-bool")
 	AdvEvalDefaultKind(t, "false || 1", .TypeMismatch, "or rhs non-bool")
 	AdvEvalDefaultKind(t, "len(1)", .TypeMismatch, "len wrong type")
-	AdvEvalDefaultKind(t, "min(\"a\", \"b\")", .TypeMismatch, "min str")
+	AdvEvalDefaultKind(t, #"min("a", "b")"#, .TypeMismatch, "min str")
 	AdvEvalDefaultKind(t, "score(1)", .UnknownFunc, "unknown function")
 	AdvEvalDefaultKind(t, "missing", .UnknownIdent, "undefined var")
 	match Eval("u.x", ["u": ExprValue.Int(1)]) {
@@ -251,7 +251,9 @@ fun TestAdvIllegalInputAndTypeMismatch(t: ^testing.Test) {
 @Test
 fun TestAdvHostWhitelistAndLimitsValidation(t: ^testing.Test) {
 	let identity: HostFn = (args: List[ExprValue]) => {
-		if args.Len() != 1 { return .Err(ExprError.New(.Runtime, "identity arity")) }
+		if args.Len() != 1 {
+			return .Err(ExprError.New(.Runtime, "identity arity"))
+		}
 		.Ok(args[0])
 	}
 	let boom: HostFn = (args: List[ExprValue]) => {

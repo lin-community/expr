@@ -91,7 +91,9 @@ def Parser {
 		for true {
 			let tok = self.Peek()
 			if tok.kind == .Question {
-				if minPrec > PREC_TERNARY { break }
+				if minPrec > PREC_TERNARY {
+					break
+				}
 				self.pos += 1
 				let thenNode = try self.ParseExpr(0, recDepth + 1)
 				_ = try self.Expect(.Colon, "':' in ternary expression")
@@ -108,7 +110,9 @@ def Parser {
 				continue
 			}
 			let prec = InfixPrecedence(tok.kind)
-			if prec == 0 || prec < minPrec { break }
+			if prec == 0 || prec < minPrec {
+				break
+			}
 			self.pos += 1
 			let right = try self.ParseExpr(prec + 1, recDepth + 1)
 			let d = Depth2(self.ast.DepthOf(left), self.ast.DepthOf(right))
@@ -131,7 +135,11 @@ def Parser {
 			let operand = try self.ParseExpr(PREC_UNARY, recDepth + 1)
 			let d = self.ast.DepthOf(operand) + 1
 			try CheckAstDepth(d, self.limits, tok.pos)
-			let op = if tok.kind == .Minus { AstOp.Neg } else { AstOp.Not }
+			let op = if tok.kind == .Minus {
+				AstOp.Neg
+			} else {
+				AstOp.Not
+			}
 			return .Ok(self.ast.Add(AstNode{
 				kind: .Unary
 				op: op
@@ -218,7 +226,9 @@ def Parser {
 				items.Push(item)
 				if self.PeekKind() == .Comma {
 					self.pos += 1
-					if self.PeekKind() == .RBracket { break }
+					if self.PeekKind() == .RBracket {
+						break
+					}
 					continue
 				}
 				break
@@ -261,7 +271,9 @@ def Parser {
 				pairs.Push(valNode)
 				if self.PeekKind() == .Comma {
 					self.pos += 1
-					if self.PeekKind() == .RBrace { break }
+					if self.PeekKind() == .RBrace {
+						break
+					}
 					continue
 				}
 				break
@@ -316,8 +328,12 @@ def Parser {
 			_ = try self.Expect(.RParen, "')' after parenthesized expression")
 			return .Ok(inner)
 		}
-		if tok.kind == .LBracket { return self.ParseArray(tok.pos, recDepth) }
-		if tok.kind == .LBrace { return self.ParseObject(tok.pos, recDepth) }
+		if tok.kind == .LBracket {
+			return self.ParseArray(tok.pos, recDepth)
+		}
+		if tok.kind == .LBrace {
+			return self.ParseObject(tok.pos, recDepth)
+		}
 		if tok.kind == .Eof {
 			return .Err(ExprError.At(.Syntax, "unexpected end of expression", tok.pos))
 		}

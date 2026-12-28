@@ -17,9 +17,22 @@ fun StressHostFuncs() -> Map[String, HostFn] {
 }
 
 fun StressBuildEnv(age: I64, vip: Bool) -> Env {
-	let roles: List[ExprValue] = [ExprValue.Str("viewer"), ExprValue.Str("editor"), ExprValue.Str("admin")]
-	let user: Map[String, ExprValue] = ["name": ExprValue.Str("  Alice Example  "), "role": ExprValue.Str("editor"), "age": ExprValue.Int(age), "vip": ExprValue.Bool(vip), "level": ExprValue.Int(7)]
-	["user": ExprValue.Obj(user), "roles": ExprValue.Arr(roles), "minAge": ExprValue.Int(18), "prefix": ExprValue.Str("alice")]
+	let roles: List[ExprValue] = [
+		ExprValue.Str("viewer"), ExprValue.Str("editor"), ExprValue.Str("admin"),
+	]
+	let user: Map[String, ExprValue] = [
+		"name": ExprValue.Str("  Alice Example  "),
+		"role": ExprValue.Str("editor"),
+		"age": ExprValue.Int(age),
+		"vip": ExprValue.Bool(vip),
+		"level": ExprValue.Int(7),
+	]
+	[
+		"user": ExprValue.Obj(user),
+		"roles": ExprValue.Arr(roles),
+		"minAge": ExprValue.Int(18),
+		"prefix": ExprValue.Str("alice"),
+	]
 }
 
 fun StressConcurrentWorker(prog: Program, env: Env, funcs: Map[String, HostFn], expected: Bool, iters: I64) -> Bool {
@@ -78,7 +91,7 @@ fun TestStressConcurrentSharedProgram(t: ^testing.Test) {
 
 @Test
 fun TestStressHighIterationEvaluation(t: ^testing.Test) {
-	let prog = match Compile("(user.age + user.level * 2) >= 40 ? upper(user.role) : \"denied\"") {
+	let prog = match Compile(#"(user.age + user.level * 2) >= 40 ? upper(user.role) : "denied""#) {
 		.Ok(p) => p
 		.Err(e) => {
 			t.Fail("compile failed: " + e.ToString())
