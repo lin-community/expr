@@ -59,9 +59,6 @@ fun StressConcurrentWorker(prog: Program, env: Env, funcs: Map[String, HostFn], 
 	ok
 }
 
-// WORKAROUND(lin): see LIN_ISSUES.md #ISSUE-061 — keep the single 6-coroutine concurrent test
-// first in this test file (and avoid stacking multiple high-allocation 8-coroutine race cases)
-// to prevent the 0.20.2 race shadow false-positive after allocation-heavy sequential tests.
 @Test
 fun TestStressConcurrentSharedProgram(t: ^testing.Test) {
 	let src = "user.age >= minAge && user.role in roles && (score(user.level) >= 50 || user.vip) && startsWith(lower(trim(user.name)), prefix)"
