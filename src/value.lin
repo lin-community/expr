@@ -13,7 +13,7 @@ pub enum ExprValue {
 }
 
 /// Bindings available to an expression at evaluation time.
-pub type Env = Map[String, ExprValue]
+pub alias Env = Map[String, ExprValue]
 
 /// Returns the canonical type name used in diagnostics.
 fun ValueTypeName(v: ExprValue) -> String {

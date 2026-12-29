@@ -1,7 +1,7 @@
 //! Flat-arena AST: nodes live in one `List[AstNode]` and link by `NodeId = I32`.
 
 /// Index into the flat AST node arena.
-type NodeId = I32
+alias NodeId = I32
 
 /// AST node category.
 enum NodeKind {
