@@ -25,7 +25,7 @@
 
 ```toml
 [dependencies]
-"lin-community/expr" = ">=0.1.0"
+"lin-community/expr" = ">=0.1.2"
 ```
 
 或执行 `lin add lin-community/expr --as expr`，随后 `import expr`。
