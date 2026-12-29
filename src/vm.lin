@@ -1,36 +1,121 @@
 //! Bounded stack bytecode VM with string, step, and stack budgets.
 
-fun PushValue(stack: List[ExprValue], v: ExprValue, limits: ExprLimits, ip: I64) -> Unit ! ExprError {
-	if stack.Len() >= limits.maxStack {
-		return .Err(ExprError.At(.LimitExceeded, "operand stack exceeds maxStack", ip))
-	}
-	stack.Push(v)
-	.Ok(.())
+const VM_INLINE_STACK: I64 = 16
+
+/// Stack-backed operand stack (zero heap allocation up to 16 values; spills lazily up to `maxStack`).
+struct VmStack {
+	inline: Array[ExprValue, 16]
+	overflow: ?List[ExprValue]
+	sp: I64
+	maxStack: I64
 }
 
-fun PopValue(stack: List[ExprValue], ip: I64) -> ExprValue ! ExprError {
-	match stack.Pop() {
-		.Some(v) => .Ok(v)
-		.None => .Err(ExprError.At(.Runtime, "operand stack underflow", ip))
+def VmStack {
+	fun New(maxStack: I64) -> VmStack {
+		VmStack{
+			inline: [
+				.Null, .Null, .Null, .Null, .Null, .Null, .Null, .Null, .Null, .Null, .Null, .Null,
+				.Null, .Null, .Null, .Null,
+			]
+			overflow: .None
+			sp: 0
+			maxStack: maxStack
+		}
 	}
-}
 
-fun PopValues(stack: List[ExprValue], count: I64, ip: I64) -> List[ExprValue] ! ExprError {
-	if count < 0 || count > stack.Len() {
-		return .Err(ExprError.At(.Runtime, "operand stack underflow", ip))
+	fun Push(var self, v: ExprValue, ip: I64) -> Unit ! ExprError {
+		let sp = self.sp
+		if sp >= self.maxStack {
+			return .Err(ExprError.At(.LimitExceeded, "operand stack exceeds maxStack", ip))
+		}
+		if sp < VM_INLINE_STACK {
+			self.inline[sp] = v
+		} else {
+			let idx = sp - VM_INLINE_STACK
+			match self.overflow {
+				.Some(ov) => {
+					if idx < ov.Len() {
+						ov.Set(idx, v)
+					} else {
+						ov.Push(v)
+					}
+				}
+				.None => {
+					let ov = List[ExprValue].WithCapacity(16)
+					ov.Push(v)
+					self.overflow = .Some(ov)
+				}
+			}
+		}
+		self.sp = sp + 1
+		.Ok(.())
 	}
-	let vals = List[ExprValue].WithCapacity(count)
-	var i: I64 = 0
-	for i < count {
-		vals.Push(ExprValue.Null)
-		i += 1
+
+	fun Pop(var self, ip: I64) -> ExprValue ! ExprError {
+		let sp = self.sp
+		if sp <= 0 {
+			return .Err(ExprError.At(.Runtime, "operand stack underflow", ip))
+		}
+		let next = sp - 1
+		self.sp = next
+		if next < VM_INLINE_STACK {
+			return .Ok(self.inline[next])
+		}
+		match self.overflow {
+			.Some(ov) => .Ok(ov[next - VM_INLINE_STACK])
+			.None => .Err(ExprError.At(.Runtime, "operand stack underflow", ip))
+		}
 	}
-	var j = count - 1
-	for j >= 0 {
-		vals.Set(j, try PopValue(stack, ip))
-		j -= 1
+
+	fun Peek(self, ip: I64) -> ExprValue ! ExprError {
+		let sp = self.sp
+		if sp <= 0 {
+			return .Err(ExprError.At(.Runtime, "operand stack underflow", ip))
+		}
+		let top = sp - 1
+		if top < VM_INLINE_STACK {
+			return .Ok(self.inline[top])
+		}
+		match self.overflow {
+			.Some(ov) => .Ok(ov[top - VM_INLINE_STACK])
+			.None => .Err(ExprError.At(.Runtime, "operand stack underflow", ip))
+		}
 	}
-	.Ok(vals)
+
+	fun SetTop(var self, v: ExprValue) {
+		let top = self.sp - 1
+		if top < VM_INLINE_STACK {
+			self.inline[top] = v
+		} else {
+			match self.overflow {
+				.Some(ov) => ov.Set(top - VM_INLINE_STACK, v)
+				.None => {}
+			}
+		}
+	}
+
+	fun PopValues(var self, count: I64, ip: I64) -> List[ExprValue] ! ExprError {
+		if count < 0 || count > self.sp {
+			return .Err(ExprError.At(.Runtime, "operand stack underflow", ip))
+		}
+		let base = self.sp - count
+		let vals = List[ExprValue].WithCapacity(count)
+		var i: I64 = 0
+		for i < count {
+			let idx = base + i
+			if idx < VM_INLINE_STACK {
+				vals.Push(self.inline[idx])
+			} else {
+				match self.overflow {
+					.Some(ov) => vals.Push(ov[idx - VM_INLINE_STACK])
+					.None => return .Err(ExprError.At(.Runtime, "operand stack underflow", ip))
+				}
+			}
+			i += 1
+		}
+		self.sp = base
+		.Ok(vals)
+	}
 }
 
 fun JumpTarget(instr: Instr, codeLen: I64, ip: I64) -> I64 ! ExprError {
@@ -40,19 +125,19 @@ fun JumpTarget(instr: Instr, codeLen: I64, ip: I64) -> I64 ! ExprError {
 	.Ok(instr.a)
 }
 
-fun MakeArrayValue(stack: List[ExprValue], count: I64, ip: I64) -> ExprValue ! ExprError {
+fun MakeArrayValue(var stack: VmStack, count: I64, ip: I64) -> ExprValue ! ExprError {
 	if count < 0 {
 		return .Err(ExprError.At(.Runtime, "negative array size", ip))
 	}
-	let items = try PopValues(stack, count, ip)
+	let items = try stack.PopValues(count, ip)
 	.Ok(ExprValue.Arr(items))
 }
 
-fun MakeObjectValue(stack: List[ExprValue], count: I64, ip: I64) -> ExprValue ! ExprError {
-	if count < 0 || count > stack.Len() / 2 {
+fun MakeObjectValue(var stack: VmStack, count: I64, ip: I64) -> ExprValue ! ExprError {
+	if count < 0 || count > stack.sp / 2 {
 		return .Err(ExprError.At(.Runtime, "operand stack underflow in object literal", ip))
 	}
-	let raw = try PopValues(stack, count * 2, ip)
+	let raw = try stack.PopValues(count * 2, ip)
 	let m = Map[String, ExprValue].New()
 	var i: I64 = 0
 	for i < count {
@@ -67,19 +152,29 @@ fun MakeObjectValue(stack: List[ExprValue], count: I64, ip: I64) -> ExprValue ! 
 	.Ok(ExprValue.Obj(m))
 }
 
-/// Evaluates a compiled `Program` with its compile-time budgets and a host function whitelist.
-fun EvaluateProgram(program: Program, env: Env, funcs: Map[String, HostFn]) -> ExprValue ! ExprError {
+/// Evaluates a compiled `Program` with its compile-time budgets and an optional host function whitelist.
+fun EvaluateProgram(program: Program, env: Env, funcs: ?Map[String, HostFn]) -> ExprValue ! ExprError {
 	let limits = program.limits
 	try limits.Validate()
-	let code = program.code
-	if code.Len() == 0 {
+	let code = program.code.AsSlice()
+	let codeLen = code.Len()
+	if codeLen == 0 {
 		return .Err(ExprError.New(.Syntax, "empty program"))
 	}
-	let stack = List[ExprValue].WithCapacity(16)
+	let maxStack = limits.maxStack
+	let maxSteps = limits.maxSteps
+	var stack = VmStack.New(maxStack)
+	// Per-evaluation 2-slot local variable cache (env is strictly read-only during a single eval).
+	var cacheK0: String = ""
+	var cacheV0: ExprValue = .Null
+	var hasCache0 = false
+	var cacheK1: String = ""
+	var cacheV1: ExprValue = .Null
+	var hasCache1 = false
 	var ip: I64 = 0
 	var steps: I64 = 0
-	for ip < code.Len() {
-		if steps >= limits.maxSteps {
+	for ip < codeLen {
+		if steps >= maxSteps {
 			return .Err(ExprError.At(.LimitExceeded, "VM step budget exceeded", ip))
 		}
 		steps += 1
@@ -87,194 +182,351 @@ fun EvaluateProgram(program: Program, env: Env, funcs: Map[String, HostFn]) -> E
 		let instr = code[ip]
 		ip += 1
 		match instr.op {
-			.PushNull => try PushValue(stack, ExprValue.Null, limits, at)
-			.PushBool => try PushValue(stack, ExprValue.Bool(instr.a != 0), limits, at)
-			.PushInt => try PushValue(stack, ExprValue.Int(instr.a), limits, at)
-			.PushFloat => try PushValue(stack, ExprValue.Float(instr.f), limits, at)
-			.PushStr => try PushValue(stack, ExprValue.Str(instr.s), limits, at)
-			.LoadVar => match env.Get(instr.s) {
-				.Some(v) => try PushValue(stack, v, limits, at)
-				.None => return .Err(ExprError.At(.UnknownIdent, "undefined variable '" + instr.s + "'", at))
+			.PushNull => {
+				if stack.sp < VM_INLINE_STACK && stack.sp < maxStack {
+					stack.inline[stack.sp] = ExprValue.Null
+					stack.sp += 1
+				} else {
+					try stack.Push(ExprValue.Null, at)
+				}
+			}
+			.PushBool => {
+				let v = ExprValue.Bool(instr.a != 0)
+				if stack.sp < VM_INLINE_STACK && stack.sp < maxStack {
+					stack.inline[stack.sp] = v
+					stack.sp += 1
+				} else {
+					try stack.Push(v, at)
+				}
+			}
+			.PushInt => {
+				let v = ExprValue.Int(instr.a)
+				if stack.sp < VM_INLINE_STACK && stack.sp < maxStack {
+					stack.inline[stack.sp] = v
+					stack.sp += 1
+				} else {
+					try stack.Push(v, at)
+				}
+			}
+			.PushFloat => {
+				let v = ExprValue.Float(instr.f)
+				if stack.sp < VM_INLINE_STACK && stack.sp < maxStack {
+					stack.inline[stack.sp] = v
+					stack.sp += 1
+				} else {
+					try stack.Push(v, at)
+				}
+			}
+			.PushStr => {
+				let v = ExprValue.Str(instr.s)
+				if stack.sp < VM_INLINE_STACK && stack.sp < maxStack {
+					stack.inline[stack.sp] = v
+					stack.sp += 1
+				} else {
+					try stack.Push(v, at)
+				}
+			}
+			.LoadVar => {
+				let v: ExprValue = if hasCache0 && instr.s == cacheK0 {
+					cacheV0
+				} else if hasCache1 && instr.s == cacheK1 {
+					cacheV1
+				} else {
+					match env.Get(instr.s) {
+						.Some(found) => {
+							if !hasCache0 {
+								cacheK0 = instr.s
+								cacheV0 = found
+								hasCache0 = true
+							} else {
+								cacheK1 = instr.s
+								cacheV1 = found
+								hasCache1 = true
+							}
+							found
+						}
+						.None => return .Err(ExprError.At(.UnknownIdent, "undefined variable '" + instr.s + "'", at))
+					}
+				}
+				if stack.sp < VM_INLINE_STACK && stack.sp < maxStack {
+					stack.inline[stack.sp] = v
+					stack.sp += 1
+				} else {
+					try stack.Push(v, at)
+				}
 			}
 			.LoadMember => {
-				let obj = try PopValue(stack, at)
-				match obj {
-					.Obj(m) => match m.Get(instr.s) {
-						.Some(v) => try PushValue(stack, v, limits, at)
-						.None => return .Err(ExprError.At(.Runtime, "missing member '" + instr.s + "'", at))
+				if stack.sp > 0 && stack.sp <= VM_INLINE_STACK {
+					let top = stack.sp - 1
+					let obj = stack.inline[top]
+					match obj {
+						.Obj(m) => match m.Get(instr.s) {
+							.Some(v) => stack.inline[top] = v
+							.None => return .Err(ExprError.At(.Runtime, "missing member '" + instr.s + "'", at))
+						}
+						_ => return .Err(ExprError.At(
+							.TypeMismatch,
+							"member access '." + instr.s + "' requires Obj, got " + ValueTypeName(obj),
+							at,
+						))
 					}
-					_ => return .Err(ExprError.At(
-						.TypeMismatch,
-						"member access '." + instr.s + "' requires Obj, got " + ValueTypeName(obj),
-						at,
-					))
+				} else {
+					let obj = try stack.Peek(at)
+					match obj {
+						.Obj(m) => match m.Get(instr.s) {
+							.Some(v) => stack.SetTop(v)
+							.None => return .Err(ExprError.At(.Runtime, "missing member '" + instr.s + "'", at))
+						}
+						_ => return .Err(ExprError.At(
+							.TypeMismatch,
+							"member access '." + instr.s + "' requires Obj, got " + ValueTypeName(obj),
+							at,
+						))
+					}
 				}
 			}
 			.LoadIndex => {
-				let idx = try PopValue(stack, at)
-				let target = try PopValue(stack, at)
+				let idx = try stack.Pop(at)
+				let target = try stack.Peek(at)
 				let out = try IndexValue(target, idx)
-				try PushValue(stack, out, limits, at)
+				stack.SetTop(out)
 			}
 			.MakeArray => {
-				let out = try MakeArrayValue(stack, instr.a, at)
-				try PushValue(stack, out, limits, at)
+				let out = try MakeArrayValue(var stack, instr.a, at)
+				try stack.Push(out, at)
 			}
 			.MakeObject => {
-				let out = try MakeObjectValue(stack, instr.a, at)
-				try PushValue(stack, out, limits, at)
+				let out = try MakeObjectValue(var stack, instr.a, at)
+				try stack.Push(out, at)
 			}
 			.Neg => {
-				let v = try PopValue(stack, at)
+				let v = try stack.Peek(at)
 				let out = try NegValue(v)
-				try PushValue(stack, out, limits, at)
+				stack.SetTop(out)
 			}
 			.Not => {
-				let v = try PopValue(stack, at)
-				let out = try NotValue(v)
-				try PushValue(stack, out, limits, at)
+				let v = if stack.sp > 0 && stack.sp <= VM_INLINE_STACK {
+					stack.inline[stack.sp - 1]
+				} else {
+					try stack.Peek(at)
+				}
+				match v {
+					.Bool(b) => stack.SetTop(ExprValue.Bool(!b))
+					_ => return .Err(ExprError.New(.TypeMismatch, "operator '!' expects Bool, got " + ValueTypeName(v)))
+				}
 			}
 			.Add => {
-				let r = try PopValue(stack, at)
-				let l = try PopValue(stack, at)
-				let out = try AddValues(l, r, limits)
-				try PushValue(stack, out, limits, at)
+				if stack.sp >= 2 && stack.sp <= VM_INLINE_STACK {
+					let r = stack.inline[stack.sp - 1]
+					let l = stack.inline[stack.sp - 2]
+					stack.sp -= 1
+					match l {
+						.Int(a) => match r {
+							.Int(b) => match a.CheckedAdd(b) {
+								.Some(x) => stack.inline[stack.sp - 1] = ExprValue.Int(x)
+								.None => return .Err(ExprError.New(.Runtime, "integer overflow in '+'"))
+							}
+							_ => stack.inline[stack.sp - 1] = try AddValues(l, r, limits)
+						}
+						_ => stack.inline[stack.sp - 1] = try AddValues(l, r, limits)
+					}
+				} else {
+					let r = try stack.Pop(at)
+					let l = try stack.Peek(at)
+					let out = try AddValues(l, r, limits)
+					stack.SetTop(out)
+				}
 			}
 			.Sub => {
-				let r = try PopValue(stack, at)
-				let l = try PopValue(stack, at)
+				let r = try stack.Pop(at)
+				let l = try stack.Peek(at)
 				let out = try SubValues(l, r)
-				try PushValue(stack, out, limits, at)
+				stack.SetTop(out)
 			}
 			.Mul => {
-				let r = try PopValue(stack, at)
-				let l = try PopValue(stack, at)
-				let out = try MulValues(l, r)
-				try PushValue(stack, out, limits, at)
+				if stack.sp >= 2 && stack.sp <= VM_INLINE_STACK {
+					let r = stack.inline[stack.sp - 1]
+					let l = stack.inline[stack.sp - 2]
+					stack.sp -= 1
+					match l {
+						.Int(a) => match r {
+							.Int(b) => match a.CheckedMul(b) {
+								.Some(x) => stack.inline[stack.sp - 1] = ExprValue.Int(x)
+								.None => return .Err(ExprError.New(.Runtime, "integer overflow in '*'"))
+							}
+							_ => stack.inline[stack.sp - 1] = try MulValues(l, r)
+						}
+						_ => stack.inline[stack.sp - 1] = try MulValues(l, r)
+					}
+				} else {
+					let r = try stack.Pop(at)
+					let l = try stack.Peek(at)
+					let out = try MulValues(l, r)
+					stack.SetTop(out)
+				}
 			}
 			.Div => {
-				let r = try PopValue(stack, at)
-				let l = try PopValue(stack, at)
+				let r = try stack.Pop(at)
+				let l = try stack.Peek(at)
 				let out = try DivValues(l, r)
-				try PushValue(stack, out, limits, at)
+				stack.SetTop(out)
 			}
 			.Mod => {
-				let r = try PopValue(stack, at)
-				let l = try PopValue(stack, at)
+				let r = try stack.Pop(at)
+				let l = try stack.Peek(at)
 				let out = try ModValues(l, r)
-				try PushValue(stack, out, limits, at)
+				stack.SetTop(out)
 			}
 			.Eq => {
-				let r = try PopValue(stack, at)
-				let l = try PopValue(stack, at)
-				try PushValue(stack, ExprValue.Bool(ValuesEqual(l, r)), limits, at)
+				let r = try stack.Pop(at)
+				let l = try stack.Peek(at)
+				stack.SetTop(ExprValue.Bool(ValuesEqual(l, r)))
 			}
 			.Ne => {
-				let r = try PopValue(stack, at)
-				let l = try PopValue(stack, at)
-				try PushValue(stack, ExprValue.Bool(!ValuesEqual(l, r)), limits, at)
+				let r = try stack.Pop(at)
+				let l = try stack.Peek(at)
+				stack.SetTop(ExprValue.Bool(!ValuesEqual(l, r)))
 			}
 			.Lt => {
-				let r = try PopValue(stack, at)
-				let l = try PopValue(stack, at)
+				let r = try stack.Pop(at)
+				let l = try stack.Peek(at)
 				let out = try CompareOp(l, r, .Lt)
-				try PushValue(stack, out, limits, at)
+				stack.SetTop(out)
 			}
 			.Le => {
-				let r = try PopValue(stack, at)
-				let l = try PopValue(stack, at)
+				let r = try stack.Pop(at)
+				let l = try stack.Peek(at)
 				let out = try CompareOp(l, r, .Le)
-				try PushValue(stack, out, limits, at)
+				stack.SetTop(out)
 			}
 			.Gt => {
-				let r = try PopValue(stack, at)
-				let l = try PopValue(stack, at)
+				let r = try stack.Pop(at)
+				let l = try stack.Peek(at)
 				let out = try CompareOp(l, r, .Gt)
-				try PushValue(stack, out, limits, at)
+				stack.SetTop(out)
 			}
 			.Ge => {
-				let r = try PopValue(stack, at)
-				let l = try PopValue(stack, at)
-				let out = try CompareOp(l, r, .Ge)
-				try PushValue(stack, out, limits, at)
+				if stack.sp >= 2 && stack.sp <= VM_INLINE_STACK {
+					let r = stack.inline[stack.sp - 1]
+					let l = stack.inline[stack.sp - 2]
+					stack.sp -= 1
+					match l {
+						.Int(a) => match r {
+							.Int(b) => stack.inline[stack.sp - 1] = ExprValue.Bool(a >= b)
+							_ => stack.inline[stack.sp - 1] = try CompareOp(l, r, .Ge)
+						}
+						_ => stack.inline[stack.sp - 1] = try CompareOp(l, r, .Ge)
+					}
+				} else {
+					let r = try stack.Pop(at)
+					let l = try stack.Peek(at)
+					let out = try CompareOp(l, r, .Ge)
+					stack.SetTop(out)
+				}
 			}
 			.In => {
-				let r = try PopValue(stack, at)
-				let l = try PopValue(stack, at)
+				let r = try stack.Pop(at)
+				let l = try stack.Peek(at)
 				let out = try InValues(l, r)
-				try PushValue(stack, out, limits, at)
+				stack.SetTop(out)
 			}
 			.CheckBool => {
-				if stack.Len() == 0 {
-					return .Err(ExprError.At(.Runtime, "operand stack underflow", at))
+				let top = if stack.sp > 0 && stack.sp <= VM_INLINE_STACK {
+					stack.inline[stack.sp - 1]
+				} else {
+					try stack.Peek(at)
 				}
-				let top = stack[stack.Len() - 1]
 				match top {
 					.Bool(_) => {}
 					_ => return .Err(ExprError.At(.TypeMismatch, "logical operator expects Bool, got " + ValueTypeName(top), at))
 				}
 			}
 			.Jump => {
-				ip = try JumpTarget(instr, code.Len(), at)
+				ip = try JumpTarget(instr, codeLen, at)
 			}
 			.JumpIfFalse => {
-				let cond = try PopValue(stack, at)
+				let cond = if stack.sp > 0 && stack.sp <= VM_INLINE_STACK {
+					stack.sp -= 1
+					stack.inline[stack.sp]
+				} else {
+					try stack.Pop(at)
+				}
 				let b = match cond {
 					.Bool(x) => x
 					_ => return .Err(ExprError.At(.TypeMismatch, "condition expects Bool, got " + ValueTypeName(cond), at))
 				}
 				if !b {
-					ip = try JumpTarget(instr, code.Len(), at)
+					ip = try JumpTarget(instr, codeLen, at)
 				}
 			}
 			.JumpIfFalseKeep => {
-				if stack.Len() == 0 {
-					return .Err(ExprError.At(.Runtime, "operand stack underflow", at))
+				let top = if stack.sp > 0 && stack.sp <= VM_INLINE_STACK {
+					stack.inline[stack.sp - 1]
+				} else {
+					try stack.Peek(at)
 				}
-				let top = stack[stack.Len() - 1]
 				let b = match top {
 					.Bool(x) => x
 					_ => return .Err(ExprError.At(.TypeMismatch, "logical operator expects Bool, got " + ValueTypeName(top), at))
 				}
 				if !b {
-					ip = try JumpTarget(instr, code.Len(), at)
+					ip = try JumpTarget(instr, codeLen, at)
 				} else {
-					_ = try PopValue(stack, at)
+					stack.sp -= 1
 				}
 			}
 			.JumpIfTrueKeep => {
-				if stack.Len() == 0 {
-					return .Err(ExprError.At(.Runtime, "operand stack underflow", at))
+				let top = if stack.sp > 0 && stack.sp <= VM_INLINE_STACK {
+					stack.inline[stack.sp - 1]
+				} else {
+					try stack.Peek(at)
 				}
-				let top = stack[stack.Len() - 1]
 				let b = match top {
 					.Bool(x) => x
 					_ => return .Err(ExprError.At(.TypeMismatch, "logical operator expects Bool, got " + ValueTypeName(top), at))
 				}
 				if b {
-					ip = try JumpTarget(instr, code.Len(), at)
+					ip = try JumpTarget(instr, codeLen, at)
 				} else {
-					_ = try PopValue(stack, at)
+					stack.sp -= 1
 				}
 			}
 			.CallBuiltin => {
-				let args = try PopValues(stack, instr.a, at)
-				let out = try CallBuiltin(instr.builtin, args, limits)
-				try PushValue(stack, out, limits, at)
+				if instr.a == 1 {
+					let a0 = if stack.sp > 0 && stack.sp <= VM_INLINE_STACK {
+						stack.inline[stack.sp - 1]
+					} else {
+						try stack.Peek(at)
+					}
+					let out = try CallBuiltin1(instr.builtin, a0, limits)
+					stack.SetTop(out)
+				} else if instr.a == 2 {
+					let a1 = try stack.Pop(at)
+					let a0 = try stack.Peek(at)
+					let out = try CallBuiltin2(instr.builtin, a0, a1)
+					stack.SetTop(out)
+				} else {
+					let args = try stack.PopValues(instr.a, at)
+					let out = try CallBuiltin(instr.builtin, args, limits)
+					try stack.Push(out, at)
+				}
 			}
 			.CallHost => {
-				let args = try PopValues(stack, instr.a, at)
-				let hostFn = match funcs.Get(instr.s) {
-					.Some(fn) => fn
+				let args = try stack.PopValues(instr.a, at)
+				let hostFn = match funcs {
+					.Some(fmap) => match fmap.Get(instr.s) {
+						.Some(fn) => fn
+						.None => return .Err(ExprError.At(.UnknownFunc, "unknown function '" + instr.s + "'", at))
+					}
 					.None => return .Err(ExprError.At(.UnknownFunc, "unknown function '" + instr.s + "'", at))
 				}
 				let out = try hostFn(args)
-				try PushValue(stack, out, limits, at)
+				try stack.Push(out, at)
 			}
 		}
 	}
-	if stack.Len() != 1 {
-		return .Err(ExprError.New(.Runtime, "malformed program: final stack depth is " + stack.Len().ToString()))
+	if stack.sp != 1 {
+		return .Err(ExprError.New(.Runtime, "malformed program: final stack depth is " + stack.sp.ToString()))
 	}
-	.Ok(stack[0])
+	.Ok(stack.inline[0])
 }

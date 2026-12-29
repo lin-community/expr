@@ -97,44 +97,57 @@ def Program {
 
 /// Resolves a built-in function name, returning `.None` when `name` is host-defined.
 fun BuiltinByName(name: String) -> ?Builtin {
-	if name == "len" {
-		return .Some(.Len)
+	let n = name.Len()
+	if n == 3 {
+		if name == "len" {
+			return .Some(.Len)
+		}
+		if name == "abs" {
+			return .Some(.Abs)
+		}
+		if name == "min" {
+			return .Some(.Min)
+		}
+		if name == "max" {
+			return .Some(.Max)
+		}
+		if name == "int" {
+			return .Some(.Int)
+		}
+		if name == "str" {
+			return .Some(.Str)
+		}
+		return .None
 	}
-	if name == "lower" {
-		return .Some(.Lower)
+	if n == 4 {
+		if name == "trim" {
+			return .Some(.Trim)
+		}
+		return .None
 	}
-	if name == "upper" {
-		return .Some(.Upper)
+	if n == 5 {
+		if name == "lower" {
+			return .Some(.Lower)
+		}
+		if name == "upper" {
+			return .Some(.Upper)
+		}
+		if name == "float" {
+			return .Some(.Float)
+		}
+		return .None
 	}
-	if name == "trim" {
-		return .Some(.Trim)
+	if n == 8 {
+		if name == "endsWith" {
+			return .Some(.EndsWith)
+		}
+		if name == "contains" {
+			return .Some(.Contains)
+		}
+		return .None
 	}
-	if name == "startsWith" {
+	if n == 10 && name == "startsWith" {
 		return .Some(.StartsWith)
-	}
-	if name == "endsWith" {
-		return .Some(.EndsWith)
-	}
-	if name == "contains" {
-		return .Some(.Contains)
-	}
-	if name == "abs" {
-		return .Some(.Abs)
-	}
-	if name == "min" {
-		return .Some(.Min)
-	}
-	if name == "max" {
-		return .Some(.Max)
-	}
-	if name == "int" {
-		return .Some(.Int)
-	}
-	if name == "float" {
-		return .Some(.Float)
-	}
-	if name == "str" {
-		return .Some(.Str)
 	}
 	.None
 }
@@ -208,20 +221,22 @@ def Compiler {
 				try self.Emit(Instr{ op: .LoadIndex }, 0)
 			}
 			.ArrayLit => {
+				let n = node.childLen as I64
 				var i = 0
-				for i < node.children.Len() {
-					try self.CompileNode(node.children[i])
+				for i < n {
+					try self.CompileNode(self.ast.ChildAt(node, i))
 					i += 1
 				}
-				try self.Emit(Instr{ op: .MakeArray; a: node.children.Len() }, 0)
+				try self.Emit(Instr{ op: .MakeArray; a: n }, 0)
 			}
 			.ObjectLit => {
+				let n = node.childLen as I64
 				var i = 0
-				for i < node.children.Len() {
-					try self.CompileNode(node.children[i])
+				for i < n {
+					try self.CompileNode(self.ast.ChildAt(node, i))
 					i += 1
 				}
-				try self.Emit(Instr{ op: .MakeObject; a: node.children.Len() / 2 }, 0)
+				try self.Emit(Instr{ op: .MakeObject; a: n / 2 }, 0)
 			}
 			.Unary => {
 				try self.CompileNode(node.a)
@@ -276,7 +291,7 @@ def Compiler {
 				self.PatchJump(jEnd, self.code.Len())
 			}
 			.Call => {
-				let argc = node.children.Len()
+				let argc = node.childLen as I64
 				let bi: ?Builtin = BuiltinByName(node.strVal)
 				match bi {
 					.Some(b) => {
@@ -291,7 +306,7 @@ def Compiler {
 				}
 				var i = 0
 				for i < argc {
-					try self.CompileNode(node.children[i])
+					try self.CompileNode(self.ast.ChildAt(node, i))
 					i += 1
 				}
 				match bi {
@@ -309,7 +324,9 @@ fun CompileAst(ast: Ast, limits: ExprLimits) -> Program ! ExprError {
 	if ast.root < 0 {
 		return .Err(ExprError.New(.Syntax, "empty AST"))
 	}
-	var c = Compiler{ ast: ast; code: List[Instr].WithCapacity(16); limits: limits }
+	let est = ast.NodeCount() + 4
+	let initCap = if est < 16 { 16 } else { est }
+	var c = Compiler{ ast: ast; code: List[Instr].WithCapacity(initCap); limits: limits }
 	try c.CompileNode(ast.root)
 	.Ok(Program{ code: c.code; limits: limits })
 }

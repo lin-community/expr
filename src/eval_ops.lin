@@ -247,14 +247,46 @@ fun CmpValues(l: ExprValue, r: ExprValue) -> ?I64 {
 fun InValues(l: ExprValue, r: ExprValue) -> ExprValue ! ExprError {
 	match r {
 		.Arr(items) => {
-			var i = 0
-			for i < items.Len() {
-				if ValuesEqual(l, items[i]) {
-					return .Ok(ExprValue.Bool(true))
+			let n = items.Len()
+			let sl = items.AsSlice()
+			match l {
+				.Str(ls) => {
+					var i: I64 = 0
+					for i < n {
+						match sl[i] {
+							.Str(rs) => if ls == rs {
+								return .Ok(ExprValue.Bool(true))
+							}
+							_ => {}
+						}
+						i += 1
+					}
+					return .Ok(ExprValue.Bool(false))
 				}
-				i += 1
+				.Int(li) => {
+					var i: I64 = 0
+					for i < n {
+						match sl[i] {
+							.Int(ri) => if li == ri {
+								return .Ok(ExprValue.Bool(true))
+							}
+							_ => {}
+						}
+						i += 1
+					}
+					return .Ok(ExprValue.Bool(false))
+				}
+				_ => {
+					var i: I64 = 0
+					for i < n {
+						if ValuesEqual(l, sl[i]) {
+							return .Ok(ExprValue.Bool(true))
+						}
+						i += 1
+					}
+					return .Ok(ExprValue.Bool(false))
+				}
 			}
-			.Ok(ExprValue.Bool(false))
 		}
 		.Obj(m) => match l {
 			.Str(key) => .Ok(ExprValue.Bool(m.Has(key)))

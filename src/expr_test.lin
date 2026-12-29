@@ -346,3 +346,56 @@ fun TestStringBuiltinsAndResultLimits(t: ^testing.Test) {
 	ExpectStr(t, #""你好"[1]"#, "好")
 	ExpectInt(t, #"len("你好")"#, 6)
 }
+
+@Test
+fun TestVmInlineStackSpillCallSpillAndFastLexing(t: ^testing.Test) {
+	// 1. VM operand stack spill beyond 16 inline slots (20-element array literal + arithmetic).
+	ExpectInt(t, "len([1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16,17,18,19,20])", 20)
+	ExpectInt(t, "[1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16,17,18,19,20][19]", 20)
+
+	// 2. Parser ParseCall spill beyond 8 inline arguments (10 arguments to a host function).
+	let sum10: HostFn = (args: List[ExprValue]) => {
+		var total: I64 = 0
+		var i: I64 = 0
+		for i < args.Len() {
+			match args[i] {
+				.Int(v) => total += v
+				_ => return .Err(ExprError.New(.TypeMismatch, "sum10 expects Int"))
+			}
+			i += 1
+		}
+		.Ok(ExprValue.Int(total))
+	}
+	let funcs: Map[String, HostFn] = ["sum10": sum10]
+	match Compile("sum10(1, 2, 3, 4, 5, 6, 7, 8, 9, 10)") {
+		.Ok(p) => match p.EvalWithFuncs([:], funcs) {
+			.Ok(v) => t.Equal(v, ExprValue.Int(55))
+			.Err(e) => t.Fail("sum10 eval failed: " + e.ToString())
+		}
+		.Err(e) => t.Fail("sum10 compile failed: " + e.ToString())
+	}
+
+	// 3. Inline I64 literal boundary (I64.MAX succeeds, I64.MAX+1 fails cleanly).
+	ExpectInt(t, "9223372036854775807", 9223372036854775807)
+	match Compile("9223372036854775808") {
+		.Ok(_) => t.Fail("9223372036854775808 must fail with syntax error")
+		.Err(e) => t.Assert(e.kind == .Syntax)
+	}
+
+	// 4. Fast ASCII lower/upper/trim across already-clean, <=64B, and >64B strings.
+	ExpectStr(t, #"lower("already_lower")"#, "already_lower")
+	ExpectStr(t, #"upper("ALREADY_UPPER")"#, "ALREADY_UPPER")
+	ExpectStr(t, #"trim("clean")"#, "clean")
+	ExpectStr(t, #"trim(" \t\r\n hi \n\t ")"#, "hi")
+	let longUpper = "A".Repeat(80)
+	let longLower = "a".Repeat(80)
+	let env: Env = ["u": ExprValue.Str(longUpper), "l": ExprValue.Str(longLower)]
+	match Eval("lower(u)", env) {
+		.Ok(v) => t.Equal(v, ExprValue.Str(longLower))
+		.Err(e) => t.Fail("long lower failed: " + e.ToString())
+	}
+	match Eval("upper(l)", env) {
+		.Ok(v) => t.Equal(v, ExprValue.Str(longUpper))
+		.Err(e) => t.Fail("long upper failed: " + e.ToString())
+	}
+}

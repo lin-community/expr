@@ -41,7 +41,7 @@ enum AstOp {
 	Not
 }
 
-/// One flat AST node. Children are `NodeId` indices; never a direct recursive value.
+/// One flat AST node. Children are stored in `Ast.childPool[childStart..childStart+childLen]`.
 struct AstNode {
 	kind: NodeKind
 	op: AstOp = .Add
@@ -53,19 +53,31 @@ struct AstNode {
 	floatVal: F64 = 0.0
 	boolVal: Bool = false
 	strVal: String = ""
-	children: List[NodeId] = []
+	childStart: I32 = 0
+	childLen: I32 = 0
 }
 
 /// Completed AST arena plus root node index.
 struct Ast {
 	nodes: List[AstNode]
+	childPool: List[NodeId]
 	root: NodeId = -1
 }
 
 def Ast {
+	/// Creates an empty arena with explicit initial capacity.
+	fun WithCapacity(cap: I64) -> Ast {
+		let c = if cap < 16 { 16 } else { cap }
+		Ast{
+			nodes: List[AstNode].WithCapacity(c)
+			childPool: List[NodeId].WithCapacity(8)
+			root: -1
+		}
+	}
+
 	/// Creates an empty arena with initial capacity for small expressions.
 	fun New() -> Ast {
-		Ast{ nodes: List[AstNode].WithCapacity(16); root: -1 }
+		Ast.WithCapacity(16)
 	}
 
 	/// Appends a node and returns its `NodeId`.
@@ -75,9 +87,24 @@ def Ast {
 		id
 	}
 
+	/// Appends a slice of child node IDs into the flat child pool and returns `(start, len)`.
+	fun AddChildren(var self, ids: Slice[NodeId]) -> struct(I32, I32) {
+		let start = self.childPool.Len() as I32
+		let len = ids.Len() as I32
+		if len > 0 {
+			self.childPool.AppendSlice(ids)
+		}
+		.(start, len)
+	}
+
 	/// Returns a copy of the node at `id`.
 	fun Node(self, id: NodeId) -> AstNode {
 		self.nodes[id as I64]
+	}
+
+	/// Returns the `i`-th pooled child of `node`.
+	fun ChildAt(self, node: AstNode, i: I64) -> NodeId {
+		self.childPool[node.childStart as I64 + i]
 	}
 
 	/// Returns the recorded structural depth of node `id` (`0` for `-1`).

@@ -29,7 +29,7 @@ Pure-Lin **safe expression and rule engine** with a bounded lexer, Pratt precede
 
 ```toml
 [dependencies]
-"lin-community/expr" = ">=0.1.2"
+"lin-community/expr" = ">=0.1.4"
 ```
 
 Or with the CLI: `lin add lin-community/expr --as expr`, then:
@@ -211,22 +211,22 @@ lin test --no-cache -v --race .
 lin bench . --samples 5 --time 200ms
 ```
 
-### Performance Baselines
+### Performance Benchmarks
 
-Environment: isolated official **Lin 0.20.2** (`aarch64-macos`), command:
+Environment: official **Lin 0.22.0-rc.1** (`aarch64-macos`, `0 unsafe`), command:
 
 ```bash
-lin bench . --samples 5 --time 200ms
+lin bench . --opt speed --samples 5 --time 200ms
 ```
 
-| Benchmark | Median | +/- | Mean | Throughput | B/op | allocs/op |
+| Benchmark | Baseline (`0.1.3`) | Optimized (`0.1.4`) | Speedup | Throughput | B/op | allocs/op |
 | :--- | ---: | ---: | ---: | ---: | ---: | ---: |
-| `BenchCompileRule` | 98.4 us | 27.9% | 93.3 us | 0.6 MB/s | 6.1 KB | 24 |
-| `BenchEvalSimpleRule` | 17.3 us | 26.6% | 16.3 us | - | 539 B | 3 |
-| `BenchEvalComplexAclRule` | 22.4 us | 30.0% | 26.4 us | 8.8 MB/s | 665 B | 6 |
-| `BenchEvalWithHostFn` | 10.2 us | 19.6% | 11.2 us | - | 494 B | 4 |
+| `BenchEvalComplexAclRule` | `2.7 us` (`671 B / 7a`) | **`1.2 us`** | **`2.25×`** | **`164.9 MB/s`** | **`9 B`** | **`1`** |
+| `BenchEvalSimpleRule` | `927.5 ns` (`543 B / 3a`) | **`471.2 ns`** | **`1.97×`** | - | **`0 B`** | **`0`** |
+| `BenchEvalWithHostFn` | `1.5 us` (`491 B / 3a`) | **`978.8 ns`** | **`1.53×`** | - | **`61 B`** | **`2`** |
+| `BenchCompileRule` | `7.4 us` (`6.1 KB / 24a`) | **`5.8 us`** | **`1.28×`** | **`9.8 MB/s`** | **`4.6 KB`** | **`8`** |
 
-**Bottleneck note (honest measurement, no checks skipped)**: every compile/evaluation enforces all budgets, boxed value stacks, deep equality, and checked arithmetic. `BenchCompileRule` covers the full lexer/parser/Flat-Arena/bytecode pipeline over four rotating rule sources; `BenchEvalComplexAclRule` rotates four environments through member/index/ternary/short-circuit/builtin operations; `BenchEvalWithHostFn` includes whitelist map lookup and invocation of a host function. Alloc counts are dominated by fresh `List` stacks/argument lists per evaluation in the current 0.20.2 runtime; no global mutable buffers or result caching are used.
+**Optimization note (honest measurement, no checks skipped)**: every compile/evaluation still enforces all hard budgets (`maxExprBytes`, `maxTokens`, `maxAstDepth`, `maxInstructions`, `maxSteps`, `maxStack`, `maxStringBytes`), checked arithmetic, and strict type checks with zero global state and zero `unsafe`. `0.1.4` eliminates per-eval heap allocations via an inline 16-slot stack with lazy overflow spill, direct 1/2-arity built-in dispatch (`CallBuiltin1`/`CallBuiltin2`), optional host-function map avoidance in `Program.Eval`, per-eval local 2-slot variable caching, flat `Ast.childPool` storage, zero-alloc inline integer/unescaped-string lexing, and short-string stack case conversion.
 
 ### Known Limitations
 

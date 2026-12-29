@@ -16,20 +16,22 @@ fun TreeWalk(ast: Ast, id: NodeId, env: Env) -> ExprValue ! ExprError {
 			.None => .Err(ExprError.New(.UnknownIdent, "undefined variable '" + node.strVal + "'"))
 		}
 		.ArrayLit => {
-			let items = List[ExprValue].WithCapacity(node.children.Len())
+			let n = node.childLen as I64
+			let items = List[ExprValue].WithCapacity(n)
 			var i = 0
-			for i < node.children.Len() {
-				items.Push(try TreeWalk(ast, node.children[i], env))
+			for i < n {
+				items.Push(try TreeWalk(ast, ast.ChildAt(node, i), env))
 				i += 1
 			}
 			.Ok(ExprValue.Arr(items))
 		}
 		.ObjectLit => {
 			let m = Map[String, ExprValue].New()
+			let pairs = node.childLen as I64 / 2
 			var i = 0
-			for i < node.children.Len() / 2 {
-				let keyVal = try TreeWalk(ast, node.children[i * 2], env)
-				let val = try TreeWalk(ast, node.children[i * 2 + 1], env)
+			for i < pairs {
+				let keyVal = try TreeWalk(ast, ast.ChildAt(node, i * 2), env)
+				let val = try TreeWalk(ast, ast.ChildAt(node, i * 2 + 1), env)
 				match keyVal {
 					.Str(key) => m.Set(key, val)
 					_ => return .Err(ExprError.New(.TypeMismatch, "object literal keys must be strings"))
@@ -119,10 +121,11 @@ fun TreeWalk(ast: Ast, id: NodeId, env: Env) -> ExprValue ! ExprError {
 			IndexValue(target, idx)
 		}
 		.Call => {
-			let args = List[ExprValue].WithCapacity(node.children.Len())
+			let argc = node.childLen as I64
+			let args = List[ExprValue].WithCapacity(argc)
 			var i = 0
-			for i < node.children.Len() {
-				args.Push(try TreeWalk(ast, node.children[i], env))
+			for i < argc {
+				args.Push(try TreeWalk(ast, ast.ChildAt(node, i), env))
 				i += 1
 			}
 			let bi = match BuiltinByName(node.strVal) {

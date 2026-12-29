@@ -25,7 +25,7 @@
 
 ```toml
 [dependencies]
-"lin-community/expr" = ">=0.1.2"
+"lin-community/expr" = ">=0.1.4"
 ```
 
 或执行 `lin add lin-community/expr --as expr`，随后 `import expr`。
@@ -197,22 +197,22 @@ lin test --no-cache -v --race .
 lin bench . --samples 5 --time 200ms
 ```
 
-### Performance Baselines（性能基线）
+### 性能基准（Performance Benchmarks）
 
-环境：隔离官方 **Lin 0.20.2**（`aarch64-macos`），命令：
+环境：官方 **Lin 0.22.0-rc.1**（`aarch64-macos`、`0 unsafe`），命令：
 
 ```bash
-lin bench . --samples 5 --time 200ms
+lin bench . --opt speed --samples 5 --time 200ms
 ```
 
-| 基准用例 | 中位数 | 波动 | 均值 | 吞吐 | B/op | allocs/op |
+| 基准用例 | 基线 (`0.1.3`) | 优化后 (`0.1.4`) | 加速比 | 吞吐 | B/op | allocs/op |
 | :--- | ---: | ---: | ---: | ---: | ---: | ---: |
-| `BenchCompileRule` | 98.4 us | 27.9% | 93.3 us | 0.6 MB/s | 6.1 KB | 24 |
-| `BenchEvalSimpleRule` | 17.3 us | 26.6% | 16.3 us | - | 539 B | 3 |
-| `BenchEvalComplexAclRule` | 22.4 us | 30.0% | 26.4 us | 8.8 MB/s | 665 B | 6 |
-| `BenchEvalWithHostFn` | 10.2 us | 19.6% | 11.2 us | - | 494 B | 4 |
+| `BenchEvalComplexAclRule` | `2.7 us` (`671 B / 7a`) | **`1.2 us`** | **`2.25×`** | **`164.9 MB/s`** | **`9 B`** | **`1`** |
+| `BenchEvalSimpleRule` | `927.5 ns` (`543 B / 3a`) | **`471.2 ns`** | **`1.97×`** | - | **`0 B`** | **`0`** |
+| `BenchEvalWithHostFn` | `1.5 us` (`491 B / 3a`) | **`978.8 ns`** | **`1.53×`** | - | **`61 B`** | **`2`** |
+| `BenchCompileRule` | `7.4 us` (`6.1 KB / 24a`) | **`5.8 us`** | **`1.28×`** | **`9.8 MB/s`** | **`4.6 KB`** | **`8`** |
 
-**瓶颈说明（如实测量、未跳过任何校验）**：所有编译/求值路径均完整执行预算校验、装箱值栈、深度相等与 checked 算术。`BenchCompileRule` 覆盖词法/AST/字节码完整编译管线并在 4 组规则间轮转；`BenchEvalComplexAclRule` 在 4 组环境间轮转，覆盖成员/下标/三元/短路/内置函数；`BenchEvalWithHostFn` 含白名单 map 查找与宿主函数调用。当前 0.20.2 运行时的分配主要来自每次求值新建的 `List` 栈与参数列表；未使用全局可变缓冲或结果缓存。
+**优化说明（如实测量、未跳过任何校验）**：所有编译与求值路径仍完整执行预算校验、checked 算术与严格类型检查，零全局可变状态、零 `unsafe`。`0.1.4` 通过 16 槽栈上操作数栈（惰性溢出）、1/2 参内置函数零分配直调、免空宿主表分配、单次求值局部双槽变量缓存、扁平 `Ast.childPool`、无分配整数/无转义字符串词法分析及短串栈上大小写转换大幅降低了分配与延迟。
 
 ### Known Limitations（已知限制）
 

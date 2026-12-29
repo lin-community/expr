@@ -62,9 +62,7 @@ fun BuiltinAbs(v: ExprValue) -> ExprValue ! ExprError {
 	}
 }
 
-fun BuiltinMinMax(args: List[ExprValue], wantMax: Bool) -> ExprValue ! ExprError {
-	let a = args[0]
-	let b = args[1]
+fun BuiltinMinMax2(a: ExprValue, b: ExprValue, wantMax: Bool) -> ExprValue ! ExprError {
 	match a {
 		.Int(x) => match b {
 			.Int(y) => .Ok(ExprValue.Int(if wantMax { IntMax(x, y) } else { IntMin(x, y) }))
@@ -96,6 +94,10 @@ fun BuiltinMinMax(args: List[ExprValue], wantMax: Bool) -> ExprValue ! ExprError
 		}
 		_ => .Err(ExprError.New(.TypeMismatch, "min()/max() expect numeric arguments"))
 	}
+}
+
+fun BuiltinMinMax(args: List[ExprValue], wantMax: Bool) -> ExprValue ! ExprError {
+	BuiltinMinMax2(args[0], args[1], wantMax)
 }
 
 fun BuiltinToInt(v: ExprValue) -> ExprValue ! ExprError {
@@ -150,67 +152,166 @@ fun BuiltinToFloat(v: ExprValue) -> ExprValue ! ExprError {
 	}
 }
 
+fun FastTrimAscii(s: String) -> String {
+	let bytes = s.Bytes()
+	let n = bytes.Len()
+	var lo: I64 = 0
+	for lo < n {
+		let b = bytes[lo]
+		if b == b' ' || b == b'\t' || b == b'\r' || b == b'\n' || b == 0x0Bu8 || b == 0x0Cu8 {
+			lo += 1
+		} else {
+			break
+		}
+	}
+	var hi = n
+	for hi > lo {
+		let b = bytes[hi - 1]
+		if b == b' ' || b == b'\t' || b == b'\r' || b == b'\n' || b == 0x0Bu8 || b == 0x0Cu8 {
+			hi -= 1
+		} else {
+			break
+		}
+	}
+	if lo == 0 && hi == n {
+		return s
+	}
+	s.Slice(lo, hi)
+}
+
+fun FastAsciiLower(s: String) -> String {
+	let bytes = s.Bytes()
+	let n = bytes.Len()
+	var i: I64 = 0
+	for i < n {
+		let b = bytes[i]
+		if b >= b'A' && b <= b'Z' {
+			if n <= 64 {
+				var buf: Array[U8, 64] = Array.Zero()
+				var k: I64 = 0
+				for k < i {
+					buf[k] = bytes[k]
+					k += 1
+				}
+				for k < n {
+					let c = bytes[k]
+					buf[k] = if c >= b'A' && c <= b'Z' { c + 32u8 } else { c }
+					k += 1
+				}
+				return String.FromBytes(buf.AsSlice()[0..n])
+			}
+			return s.ToAsciiLower()
+		}
+		i += 1
+	}
+	s
+}
+
+fun FastAsciiUpper(s: String) -> String {
+	let bytes = s.Bytes()
+	let n = bytes.Len()
+	var i: I64 = 0
+	for i < n {
+		let b = bytes[i]
+		if b >= b'a' && b <= b'z' {
+			if n <= 64 {
+				var buf: Array[U8, 64] = Array.Zero()
+				var k: I64 = 0
+				for k < i {
+					buf[k] = bytes[k]
+					k += 1
+				}
+				for k < n {
+					let c = bytes[k]
+					buf[k] = if c >= b'a' && c <= b'z' { c - 32u8 } else { c }
+					k += 1
+				}
+				return String.FromBytes(buf.AsSlice()[0..n])
+			}
+			return s.ToAsciiUpper()
+		}
+		i += 1
+	}
+	s
+}
+
+/// Zero-allocation unary built-in dispatch (avoids allocating `List[ExprValue]`).
+fun CallBuiltin1(b: Builtin, a0: ExprValue, limits: ExprLimits) -> ExprValue ! ExprError {
+	match b {
+		.Len => match a0 {
+			.Str(s) => .Ok(ExprValue.Int(s.Len()))
+			.Arr(items) => .Ok(ExprValue.Int(items.Len()))
+			.Obj(m) => .Ok(ExprValue.Int(m.Len()))
+			_ => .Err(ExprError.New(.TypeMismatch, "len() expects Str, Arr, or Obj"))
+		}
+		.Lower => match a0 {
+			.Str(s) => {
+				if s.Len() > limits.maxStringBytes {
+					return .Err(ExprError.New(.LimitExceeded, "lower() input exceeds maxStringBytes"))
+				}
+				.Ok(ExprValue.Str(FastAsciiLower(s)))
+			}
+			_ => .Err(ExprError.New(.TypeMismatch, "lower() expects Str"))
+		}
+		.Upper => match a0 {
+			.Str(s) => {
+				if s.Len() > limits.maxStringBytes {
+					return .Err(ExprError.New(.LimitExceeded, "upper() input exceeds maxStringBytes"))
+				}
+				.Ok(ExprValue.Str(FastAsciiUpper(s)))
+			}
+			_ => .Err(ExprError.New(.TypeMismatch, "upper() expects Str"))
+		}
+		.Trim => match a0 {
+			.Str(s) => {
+				let out = try CheckStringLen(FastTrimAscii(s), limits)
+				.Ok(ExprValue.Str(out))
+			}
+			_ => .Err(ExprError.New(.TypeMismatch, "trim() expects Str"))
+		}
+		.Abs => BuiltinAbs(a0)
+		.Int => BuiltinToInt(a0)
+		.Float => BuiltinToFloat(a0)
+		.Str => {
+			let out = try FormatValue(a0, limits.maxStringBytes)
+			.Ok(ExprValue.Str(out))
+		}
+		_ => .Err(WrongArgs(b.ToString(), 1, BuiltinArity(b)))
+	}
+}
+
+/// Zero-allocation binary built-in dispatch (avoids allocating `List[ExprValue]`).
+fun CallBuiltin2(b: Builtin, a0: ExprValue, a1: ExprValue) -> ExprValue ! ExprError {
+	match b {
+		.StartsWith => match a0 {
+			.Str(s) => match a1 {
+				.Str(p) => .Ok(ExprValue.Bool(s.StartsWith(p)))
+				_ => .Err(ExprError.New(.TypeMismatch, "startsWith() expects two Str arguments"))
+			}
+			_ => .Err(ExprError.New(.TypeMismatch, "startsWith() expects two Str arguments"))
+		}
+		.EndsWith => match a0 {
+			.Str(s) => match a1 {
+				.Str(p) => .Ok(ExprValue.Bool(s.EndsWith(p)))
+				_ => .Err(ExprError.New(.TypeMismatch, "endsWith() expects two Str arguments"))
+			}
+			_ => .Err(ExprError.New(.TypeMismatch, "endsWith() expects two Str arguments"))
+		}
+		.Contains => BuiltinContains(a0, a1)
+		.Min => BuiltinMinMax2(a0, a1, false)
+		.Max => BuiltinMinMax2(a0, a1, true)
+		_ => .Err(WrongArgs(b.ToString(), 2, BuiltinArity(b)))
+	}
+}
+
 /// Executes built-in function `b` on `args` (already evaluated in left-to-right order).
 fun CallBuiltin(b: Builtin, args: List[ExprValue], limits: ExprLimits) -> ExprValue ! ExprError {
 	let want = BuiltinArity(b)
 	if args.Len() != want {
 		return .Err(WrongArgs(b.ToString(), args.Len(), want))
 	}
-	match b {
-		.Len => match args[0] {
-			.Str(s) => .Ok(ExprValue.Int(s.Len()))
-			.Arr(items) => .Ok(ExprValue.Int(items.Len()))
-			.Obj(m) => .Ok(ExprValue.Int(m.Len()))
-			_ => .Err(ExprError.New(.TypeMismatch, "len() expects Str, Arr, or Obj"))
-		}
-		.Lower => match args[0] {
-			.Str(s) => {
-				if s.Len() > limits.maxStringBytes {
-					return .Err(ExprError.New(.LimitExceeded, "lower() input exceeds maxStringBytes"))
-				}
-				.Ok(ExprValue.Str(s.ToAsciiLower()))
-			}
-			_ => .Err(ExprError.New(.TypeMismatch, "lower() expects Str"))
-		}
-		.Upper => match args[0] {
-			.Str(s) => {
-				if s.Len() > limits.maxStringBytes {
-					return .Err(ExprError.New(.LimitExceeded, "upper() input exceeds maxStringBytes"))
-				}
-				.Ok(ExprValue.Str(s.ToAsciiUpper()))
-			}
-			_ => .Err(ExprError.New(.TypeMismatch, "upper() expects Str"))
-		}
-		.Trim => match args[0] {
-			.Str(s) => {
-				let out = try CheckStringLen(s.Trim(), limits)
-				.Ok(ExprValue.Str(out))
-			}
-			_ => .Err(ExprError.New(.TypeMismatch, "trim() expects Str"))
-		}
-		.StartsWith => match args[0] {
-			.Str(s) => match args[1] {
-				.Str(p) => .Ok(ExprValue.Bool(s.StartsWith(p)))
-				_ => .Err(ExprError.New(.TypeMismatch, "startsWith() expects two Str arguments"))
-			}
-			_ => .Err(ExprError.New(.TypeMismatch, "startsWith() expects two Str arguments"))
-		}
-		.EndsWith => match args[0] {
-			.Str(s) => match args[1] {
-				.Str(p) => .Ok(ExprValue.Bool(s.EndsWith(p)))
-				_ => .Err(ExprError.New(.TypeMismatch, "endsWith() expects two Str arguments"))
-			}
-			_ => .Err(ExprError.New(.TypeMismatch, "endsWith() expects two Str arguments"))
-		}
-		.Contains => BuiltinContains(args[0], args[1])
-		.Abs => BuiltinAbs(args[0])
-		.Min => BuiltinMinMax(args, false)
-		.Max => BuiltinMinMax(args, true)
-		.Int => BuiltinToInt(args[0])
-		.Float => BuiltinToFloat(args[0])
-		.Str => {
-			let out = try FormatValue(args[0], limits.maxStringBytes)
-			.Ok(ExprValue.Str(out))
-		}
+	if want == 1 {
+		return CallBuiltin1(b, args[0], limits)
 	}
+	CallBuiltin2(b, args[0], args[1])
 }

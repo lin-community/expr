@@ -186,11 +186,26 @@ def Parser {
 
 	fun ParseCall(var self, name: String, tokPos: I64, recDepth: I64) -> NodeId ! ExprError {
 		self.pos += 1
-		let args = List[NodeId].WithCapacity(4)
+		var inlineArgs: Array[NodeId, 8] = Array.Zero()
+		var argCount: I64 = 0
+		var spillArgs: ?List[NodeId] = .None
 		if self.PeekKind() != .RParen {
 			for true {
 				let arg = try self.ParseExpr(0, recDepth + 1)
-				args.Push(arg)
+				if argCount < 8 {
+					inlineArgs[argCount] = arg
+				} else {
+					match spillArgs {
+						.Some(ls) => ls.Push(arg)
+						.None => {
+							let ls = List[NodeId].WithCapacity(16)
+							ls.AppendSlice(inlineArgs.AsSlice())
+							ls.Push(arg)
+							spillArgs = .Some(ls)
+						}
+					}
+				}
+				argCount += 1
 				if self.PeekKind() == .Comma {
 					self.pos += 1
 					continue
@@ -199,21 +214,27 @@ def Parser {
 			}
 		}
 		_ = try self.Expect(.RParen, "')' after arguments")
+		let argSlice: Slice[NodeId] = match spillArgs {
+			.Some(ls) => ls.AsSlice()
+			.None => inlineArgs.AsSlice()[0..argCount]
+		}
 		var d: I32 = 1
-		var i = 0
-		for i < args.Len() {
-			let cd = self.ast.DepthOf(args[i]) + 1
+		var i: I64 = 0
+		for i < argCount {
+			let cd = self.ast.DepthOf(argSlice[i]) + 1
 			if cd > d {
 				d = cd
 			}
 			i += 1
 		}
 		try CheckAstDepth(d, self.limits, tokPos)
+		let span = self.ast.AddChildren(argSlice)
 		.Ok(self.ast.Add(AstNode{
 			kind: .Call
 			depth: d
 			strVal: name
-			children: args
+			childStart: span.0
+			childLen: span.1
 		}))
 	}
 
@@ -245,7 +266,13 @@ def Parser {
 			i += 1
 		}
 		try CheckAstDepth(d, self.limits, tokPos)
-		.Ok(self.ast.Add(AstNode{ kind: .ArrayLit; depth: d; children: items }))
+		let span = self.ast.AddChildren(items.AsSlice())
+		.Ok(self.ast.Add(AstNode{
+			kind: .ArrayLit
+			depth: d
+			childStart: span.0
+			childLen: span.1
+		}))
 	}
 
 	fun ParseObject(var self, tokPos: I64, recDepth: I64) -> NodeId ! ExprError {
@@ -290,7 +317,13 @@ def Parser {
 			i += 1
 		}
 		try CheckAstDepth(d, self.limits, tokPos)
-		.Ok(self.ast.Add(AstNode{ kind: .ObjectLit; depth: d; children: pairs }))
+		let span = self.ast.AddChildren(pairs.AsSlice())
+		.Ok(self.ast.Add(AstNode{
+			kind: .ObjectLit
+			depth: d
+			childStart: span.0
+			childLen: span.1
+		}))
 	}
 
 	fun ParsePrimary(var self, recDepth: I64) -> NodeId ! ExprError {
@@ -347,7 +380,7 @@ fun Parse(src: String, limits: ExprLimits) -> Ast ! ExprError {
 	var p = Parser{
 		tokens: tokens
 		pos: 0
-		ast: Ast.New()
+		ast: Ast.WithCapacity(tokens.Len())
 		limits: limits
 	}
 	let root = try p.ParseExpr(0, 0)

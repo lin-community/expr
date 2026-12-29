@@ -25,12 +25,11 @@ pub fun Eval(src: String, env: Env) -> ExprValue ! ExprError {
 def Program {
 	/// Evaluates this compiled program with its compile-time budgets and no host functions.
 	pub fun Eval(self, env: Env) -> ExprValue ! ExprError {
-		let noFuncs: Map[String, HostFn] = [:]
-		EvaluateProgram(self, env, noFuncs)
+		EvaluateProgram(self, env, .None)
 	}
 
 	/// Evaluates this compiled program with an explicit `name -> HostFn` whitelist map.
 	pub fun EvalWithFuncs(self, env: Env, funcs: Map[String, HostFn]) -> ExprValue ! ExprError {
-		EvaluateProgram(self, env, funcs)
+		EvaluateProgram(self, env, .Some(funcs))
 	}
 }
