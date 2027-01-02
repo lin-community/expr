@@ -29,7 +29,7 @@ Pure-Lin **safe expression and rule engine** with a bounded lexer, Pratt precede
 
 ```toml
 [dependencies]
-"lin-community/expr" = ">=0.1.4"
+"lin-community/expr" = ">=0.1.6"
 ```
 
 Or with the CLI: `lin add lin-community/expr --as expr`, then:

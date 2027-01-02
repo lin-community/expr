@@ -1,6 +1,6 @@
 [package]
 name = "expr"
-version = "0.1.5"
+version = "0.1.6"
 entry = "src"
 lin = ">=0.22.0"
 description = "Pure-Lin safe expression and rule engine with a lexer, Pratt parser, flat-arena AST, stack bytecode compiler, and bounded VM."
